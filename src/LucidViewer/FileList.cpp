@@ -20,6 +20,7 @@ Helpers::ESorting CFileDesc::sm_eSorting = Helpers::FS_LastModTime;
 bool CFileDesc::sm_bSortAscending = true;
 Helpers::ENavigationMode CFileList::sm_eMode = Helpers::NM_LoopDirectory;
 int CFileList::sm_nMinRating = 0;
+std::map<CString, CFileList::CKeptPosition> CFileList::sm_keptPositions;
 CString CFileList::sm_sTagFilter;
 
 // Helper to add the current file of filefind object to the list
@@ -88,6 +89,13 @@ CFileDesc::CFileDesc(const CString & sName, const FILETIME* lastModTime, const F
 	m_nRating = -2;
 	m_nDateTaken = -2;
 	m_bKeywordsRead = false;
+	ResetSortValues();
+}
+
+void CFileDesc::ResetSortValues() {
+	m_sortValues.LastModTime = m_lastModTime;
+	m_sortValues.FileSize = m_fileSize;
+	m_sortValues.Rating = -2;
 }
 
 int CFileDesc::GetRating() const {
@@ -110,7 +118,7 @@ int CFileDesc::GetRating() const {
 
 __int64 CFileDesc::GetDateTaken() const {
 	if (m_nDateTaken == -2) {
-		m_nDateTaken = ((__int64)m_lastModTime.dwHighDateTime << 32) | m_lastModTime.dwLowDateTime;
+		m_nDateTaken = ((__int64)m_sortValues.LastModTime.dwHighDateTime << 32) | m_sortValues.LastModTime.dwLowDateTime;
 		IPropertyStore* pStore = NULL;
 		if (SUCCEEDED(::SHGetPropertyStoreFromParsingName(m_sName, NULL, GPS_DEFAULT, IID_PPV_ARGS(&pStore)))) {
 			PROPVARIANT value;
@@ -153,8 +161,8 @@ bool CFileDesc::HasKeyword(LPCTSTR sTag) const {
 
 bool CFileDesc::SortAscending(const CFileDesc& other) const {
 	if (sm_eSorting == Helpers::FS_CreationTime || sm_eSorting == Helpers::FS_LastModTime) {
-		const FILETIME* pTime = (sm_eSorting == Helpers::FS_LastModTime) ? &m_lastModTime : &m_creationTime;
-		const FILETIME* pTimeOther = (sm_eSorting == Helpers::FS_LastModTime) ? &(other.m_lastModTime) : &(other.m_creationTime);
+		const FILETIME* pTime = (sm_eSorting == Helpers::FS_LastModTime) ? &m_sortValues.LastModTime : &m_creationTime;
+		const FILETIME* pTimeOther = (sm_eSorting == Helpers::FS_LastModTime) ? &(other.m_sortValues.LastModTime) : &(other.m_creationTime);
 		if (pTime->dwHighDateTime < pTimeOther->dwHighDateTime) {
 			return true;
 		} else if (pTime->dwHighDateTime > pTimeOther->dwHighDateTime) {
@@ -165,9 +173,9 @@ bool CFileDesc::SortAscending(const CFileDesc& other) const {
 	} else if (sm_eSorting == Helpers::FS_Random) {
 		return m_nRandomOrderNumber < other.m_nRandomOrderNumber;
 	} else if (sm_eSorting == Helpers::FS_FileSize) {
-		return m_fileSize < other.m_fileSize;
-	} else if (sm_eSorting == Helpers::FS_Rating && GetRating() != other.GetRating()) {
-		return GetRating() < other.GetRating();
+		return m_sortValues.FileSize < other.m_sortValues.FileSize;
+	} else if (sm_eSorting == Helpers::FS_Rating && GetSortRating() != other.GetSortRating()) {
+		return GetSortRating() < other.GetSortRating();
 	} else if (sm_eSorting == Helpers::FS_DateTaken && GetDateTaken() != other.GetDateTaken()) {
 		return GetDateTaken() < other.GetDateTaken();
 	} else {
@@ -193,6 +201,7 @@ void CFileDesc::SetName(LPCTSTR sNewName) {
 
 void CFileDesc::SetModificationDate(const FILETIME& lastModDate) {
 	memcpy(&m_lastModTime, &lastModDate, sizeof(FILETIME));
+	m_sortValues.LastModTime = lastModDate;
 }
 
 ///////////////////////////////////////////////////////////////////////////////////
@@ -358,7 +367,7 @@ void CFileList::Reload(LPCTSTR sFileName, bool clearForwardHistory) {
 	}
 
 	if (!m_bIsSlideShowList) {
-		FindFiles();
+		FindFiles(sCurrentFile);
 		m_iterStart = m_bWrapAroundFolder ? FindFile(m_sInitialFile) : m_fileList.begin();
 	} else {
 		VerifyFiles(); // maybe some of the files got deleted or moved
@@ -416,6 +425,12 @@ bool CFileList::DeleteFile(LPCTSTR fileNameWithPath) const {
 void CFileList::FileHasRenamed(LPCTSTR sOldFileName, LPCTSTR sNewFileName) {
 	if (_tcsicmp(sOldFileName, m_sInitialFile) == 0) {
 		m_sInitialFile = sNewFileName;
+	}
+	auto kept = sm_keptPositions.find(CString(sOldFileName).MakeLower());
+	if (kept != sm_keptPositions.end()) {
+		CKeptPosition position = kept->second;
+		sm_keptPositions.erase(kept);
+		sm_keptPositions[CString(sNewFileName).MakeLower()] = position;
 	}
 	std::list<CFileDesc>::iterator iter;
 	for (iter = m_fileList.begin( ); iter != m_fileList.end( ); iter++ ) {
@@ -598,8 +613,11 @@ LPCTSTR CFileList::PeekNextPrev(int nIndex, bool bForward, bool bToggle) {
 }
 
 void CFileList::SetSorting(Helpers::ESorting eSorting, bool sortAscending) {
-	if (eSorting != CFileDesc::GetSorting() || sortAscending != CFileDesc::IsSortedAscending()) {
+	if (eSorting != CFileDesc::GetSorting() || sortAscending != CFileDesc::IsSortedAscending() || !sm_keptPositions.empty()) {
 		CString sThisFile = (m_iter != m_fileList.end()) ? m_iter->GetName() : "";
+		// the files changed by Lucid Viewer move to their real position now
+		sm_keptPositions.clear();
+		for (CFileDesc& file : m_fileList) file.ResetSortValues();
 		CFileDesc::SetSorting(eSorting, sortAscending);
 		m_fileList.sort();
 		m_iter = FindFile(sThisFile);
@@ -710,13 +728,41 @@ void CFileList::MoveIterToLast() {
 	m_iter = lastIter;
 }
 
+void CFileList::KeepPosition(LPCTSTR sFileName) {
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	if (sFileName == NULL || !::GetFileAttributesEx(sFileName, GetFileExInfoStandard, &data)) return;
+	for (CFileDesc& file : m_fileList) {
+		if (file.GetName().CompareNoCase(sFileName) != 0) continue;
+		CFileDesc::CSortValues values = file.GetSortValues();
+		// the rating was read for sorting, this is still the old one
+		if (CFileDesc::GetSorting() == Helpers::FS_Rating && values.Rating == -2) values.Rating = file.GetRating();
+		file.SetSortValues(values);
+		file.SetChangedOnDisk(data.ftLastWriteTime, ((__int64)data.nFileSizeHigh << 32) | data.nFileSizeLow);
+		CKeptPosition position;
+		position.LastModTime = data.ftLastWriteTime;
+		position.SortValues = values;
+		position.MinRating = sm_nMinRating;
+		position.TagFilter = sm_sTagFilter;
+		sm_keptPositions[CString(sFileName).MakeLower()] = position;
+	}
+}
+
+const CFileList::CKeptPosition* CFileList::FindKeptPosition(const CFileDesc& file) {
+	if (sm_keptPositions.empty()) return NULL;
+	auto kept = sm_keptPositions.find(CString(file.GetName()).MakeLower());
+	if (kept == sm_keptPositions.end() || ::CompareFileTime(&kept->second.LastModTime, &file.GetLastModTime()) != 0) return NULL;
+	return &kept->second;
+}
+
 void CFileList::UpdateRating(LPCTSTR sFileName, int nRating) {
+	KeepPosition(sFileName);
 	for (CFileDesc& file : m_fileList) {
 		if (file.GetName().CompareNoCase(sFileName) == 0) file.SetRating(nRating);
 	}
 }
 
 void CFileList::UpdateKeywords(LPCTSTR sFileName, LPCTSTR sKeywords) {
+	KeepPosition(sFileName);
 	for (CFileDesc& file : m_fileList) {
 		if (file.GetName().CompareNoCase(sFileName) == 0) file.SetKeywords(sKeywords);
 	}
@@ -914,7 +960,7 @@ CFileList* CFileList::TryCreateFileList(const CString& directory, int nNewLevel)
 	}
 }
 
-void CFileList::FindFiles() {
+void CFileList::FindFiles(LPCTSTR sCurrentFile) {
 	m_fileList.clear();
 	if (!m_sDirectory.IsEmpty()) {
 		CFindFile fileFind;
@@ -928,11 +974,22 @@ void CFileList::FindFiles() {
 			}
 		}
 	}
+	for (CFileDesc& file : m_fileList) {
+		const CKeptPosition* pKept = FindKeptPosition(file);
+		if (pKept != NULL) file.SetSortValues(pKept->SortValues);
+	}
+	// the displayed file stays when its rating or tags were changed with this filter, going to the next file would start
+	// at the first file of the folder otherwise
+	auto isKept = [sCurrentFile](const CFileDesc& file) {
+		if (sCurrentFile == NULL || file.GetName().CompareNoCase(sCurrentFile) != 0) return false;
+		const CKeptPosition* pKept = FindKeptPosition(file);
+		return pKept != NULL && pKept->MinRating == sm_nMinRating && pKept->TagFilter == sm_sTagFilter;
+	};
 	if (sm_nMinRating > 0) {
-		m_fileList.remove_if([](const CFileDesc& file) { return file.GetRating() < sm_nMinRating; });
+		m_fileList.remove_if([&](const CFileDesc& file) { return file.GetRating() < sm_nMinRating && !isKept(file); });
 	}
 	if (!sm_sTagFilter.IsEmpty()) {
-		m_fileList.remove_if([](const CFileDesc& file) { return !file.HasKeyword(sm_sTagFilter); });
+		m_fileList.remove_if([&](const CFileDesc& file) { return !file.HasKeyword(sm_sTagFilter) && !isKept(file); });
 	}
 
 	m_fileList.sort();

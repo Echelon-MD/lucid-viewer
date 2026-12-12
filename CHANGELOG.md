@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3 (2026-12-12)
+
+### Fixed
+- **Next image after rating**: with the default sorting by modification date, a photo rated with <kbd>1</kbd> to
+  <kbd>5</kbd> became the newest file and moved to the end of the folder, so the next image was the first one. Photos
+  keep their position now when their rating, tags or metadata are changed, until the list is sorted again.
+
 ## 1.1.2 (2026-11-11)
 
 ### Security

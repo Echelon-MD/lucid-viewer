@@ -5887,6 +5887,7 @@ void CMainDlg::EditMetadata(int nIndex) {
 }
 
 void CMainDlg::AfterMetadataChanged() {
+	if (m_pFileList != NULL) m_pFileList->KeepPosition(CurrentFileName(false));
 	m_sMetadataFile.Empty();
 	m_sRatingFile.Empty();
 	m_sRatingPendingFile.Empty();

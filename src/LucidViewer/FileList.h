@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Helpers.h"
+#include <map>
 
 class CDirectoryWatcher;
 
@@ -38,6 +39,20 @@ public:
 	// Gets file size in bytes
 	__int64 GetFileSize() const { return m_fileSize; }
 
+	// Values the list is sorted by. They are the values above, except for files changed by Lucid Viewer itself
+	// (rating, tags, metadata): these are sorted by the values before the change and so keep their position.
+	struct CSortValues {
+		FILETIME LastModTime;
+		__int64 FileSize;
+		int Rating; // -2: use the rating of the file
+	};
+	const CSortValues& GetSortValues() const { return m_sortValues; }
+	void SetSortValues(const CSortValues& values) { m_sortValues = values; }
+	// Sort by the real values of the file again
+	void ResetSortValues();
+	// Sets the new date and size after the file was changed, the sort values are not changed
+	void SetChangedOnDisk(const FILETIME& lastModTime, __int64 fileSize) { m_lastModTime = lastModTime; m_fileSize = fileSize; }
+
 	// Star rating (0-5) of the Windows property System.Rating, read once
 	int GetRating() const;
 	void SetRating(int nRating) { m_nRating = nRating; }
@@ -61,6 +76,8 @@ private:
 	FILETIME m_creationTime;
 	int m_nRandomOrderNumber;
 	__int64 m_fileSize;
+	CSortValues m_sortValues;
+	int GetSortRating() const { return (m_sortValues.Rating != -2) ? m_sortValues.Rating : GetRating(); }
 	mutable int m_nRating; // -2: not read yet
 	mutable __int64 m_nDateTaken; // -2: not read yet
 	mutable CString m_sKeywords;
@@ -175,11 +192,24 @@ public:
 	static void SetTagFilter(LPCTSTR sTag) { sm_sTagFilter = sTag; sm_sTagFilter.Trim(); }
 	// Updates the cached tags of the file after they were changed
 	void UpdateKeywords(LPCTSTR sFileName, LPCTSTR sKeywords);
+	// Call after Lucid Viewer has written to the file (rating, tags, metadata). The file keeps its position in the list,
+	// also when the list is reloaded, although its modification date has changed. Ends when the user sorts the list.
+	void KeepPosition(LPCTSTR sFileName);
 	// Makes the n-th file (zero based) of the list the current one, returns false if out of range
 	bool GotoIndex(int nIndex);
 private:
 	static int sm_nMinRating;
 	static CString sm_sTagFilter;
+
+	// Files changed by Lucid Viewer that keep their position, the key is the file name with path in lower case
+	struct CKeptPosition {
+		FILETIME LastModTime; // only valid as long as the file has this date, i.e. was not changed by another program
+		CFileDesc::CSortValues SortValues;
+		int MinRating; // filters when the file was changed
+		CString TagFilter;
+	};
+	static std::map<CString, CKeptPosition> sm_keptPositions;
+	static const CKeptPosition* FindKeptPosition(const CFileDesc& file);
 
 	bool m_bDeleteHistory;
 	bool m_bIsSlideShowList;
@@ -210,7 +240,8 @@ private:
 	CFileList* TryCreateFileList(const CString& directory, int nNewLevel);
 	CFileList* WrapToNextImage();
 	CFileList* WrapToPrevImage();
-	void FindFiles();
+	// sCurrentFile stays in the list when it was changed by Lucid Viewer and does not match the filter anymore
+	void FindFiles(LPCTSTR sCurrentFile = NULL);
 	void VerifyFiles();
 	bool IsImageFile(const CString & sEnding);
 	bool TryReadingSlideShowList(const CString & sSlideShowFile);
