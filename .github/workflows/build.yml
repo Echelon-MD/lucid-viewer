@@ -118,10 +118,9 @@ jobs:
           New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
           git clone --filter=blob:none https://github.com/microsoft/vcpkg.git vcpkg
           git -C vcpkg checkout --quiet $env:VCPKG_COMMIT
-          # dav1d 1.5.4 does not compile with MSVC 14.52, this is the same version with the fix of dav1d
-          git -C vcpkg checkout --quiet ea49500a3353603af1190ca9a786a9015d638ea0 -- ports/dav1d
           & .\vcpkg\bootstrap-vcpkg.bat -disableMetrics
-          & .\vcpkg\vcpkg.exe install $env:VCPKG_PACKAGES.Split(' ') --triplet arm64-windows --host-triplet x64-windows --clean-after-build
+          # packaging/vcpkg-ports: dav1d 1.5.4 with the fix for MSVC 14.52, from vcpkg commit ea49500a33. Not needed with a newer VCPKG_COMMIT.
+          & .\vcpkg\vcpkg.exe install $env:VCPKG_PACKAGES.Split(' ') --overlay-ports=packaging/vcpkg-ports --triplet arm64-windows --host-triplet x64-windows --clean-after-build
           if ($LASTEXITCODE -ne 0) { exit 1 }
           New-Item -ItemType Directory -Force deps\arm64 | Out-Null
           Copy-Item vcpkg\installed\arm64-windows\include deps\arm64\include -Recurse
