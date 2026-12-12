@@ -146,10 +146,10 @@ CSettingsProvider::CSettingsProvider(void) {
 #if !defined(_M_IX86) && !defined(_M_X64)
 	m_eCPUAlgorithm = Helpers::CPU_Generic; // ARM64: the SSE/AVX code is x86 only
 #endif
-	m_nNumCores = GetInt(_T("CPUCoresUsed"), 0, 0, 4);
+	m_nNumCores = GetInt(_T("CPUCoresUsed"), 0, 0, 16);
 	if (m_nNumCores == 0) {
 		m_nNumCores = Helpers::NumCoresPerPhysicalProc();
-		if (m_nNumCores > 4) m_nNumCores = 4;
+		if (m_nNumCores > 8) m_nNumCores = 8;
 	}
 
 	CString sDownSampling = GetString(_T("DownSamplingFilter"), _T("BestQuality"));

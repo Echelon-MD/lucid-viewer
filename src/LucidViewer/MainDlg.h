@@ -52,6 +52,8 @@ public:
 		POS_Next,
 		POS_NextSlideShow,
 		POS_NextAnimation,
+		POS_StepNextFrame,
+		POS_StepPrevFrame,
 		POS_Previous,
 		POS_Current,
 		POS_Clipboard,
@@ -174,6 +176,7 @@ public:
 	bool IsInMovieMode() { return m_bMovieMode; }
 	bool IsInZoomMode() { return m_bZoomModeOnLeftMouse; }
 	bool IsPlayingAnimation() { return m_bIsAnimationPlaying; }
+	double GetAnimationSpeed() { return m_dAnimationSpeed; }
 	bool IsFullScreenMode() { return m_bFullScreenMode; }
 	bool IsLandscapeMode() { return m_bLandscapeMode; }
 	bool IsHQResampling() { return m_bHQResampling; }
@@ -383,6 +386,7 @@ private:
 	bool m_bMouseOn;
 	bool m_bKeepParametersBeforeAnimation;
 	bool m_bIsAnimationPlaying;
+	double m_dAnimationSpeed;
 	int m_nLastAnimationOffset;
 	int m_nExpectedNextAnimationTickCount;
 	int m_nMonitor;
@@ -529,6 +533,7 @@ private:
 	void BatchRecycle(const std::vector<CString>& files);
 	void BatchRename(const std::vector<CString>& files);
 	void BatchConvert(const std::vector<CString>& files, int nPresetIndex);
+	void BatchCombinePdf(const std::vector<CString>& files);
 	// the files are gone from the folder (moved, deleted, renamed): file list, image and grid are updated
 	void AfterFilesChanged();
 	void SearchPhotos();
@@ -617,5 +622,6 @@ private:
 	void StartAnimation();
 	void AdjustAnimationFrameTime();
 	void StopAnimation();
+	void SaveCurrentAnimationFrame();
 	void ToggleAlwaysOnTop();
 };

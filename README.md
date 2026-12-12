@@ -98,7 +98,7 @@ resize and rotate JPEGs without loss. Every step can be undone, even a delete or
 <p align="center"><img src="docs/images/edit.webp" width="900" alt="Edit tab with sliders and the before and after divider"></p>
 
 ### Draw and sign
-Pen, highlighter, rectangle, arrow, text and pixelate. Draw your signature once and place it on any document, then move and
+Pen, highlighter, rectangle, arrow, text, pixelate, Gaussian blur and numbered step markers (`1`, `2`, `3`). Draw your signature once and place it on any document, then move and
 resize it before it is written into the image.
 
 <p align="center"><img src="docs/images/draw.webp" width="900" alt="A checklist with a red frame, an arrow, a highlighted line and a signature"></p>
@@ -116,7 +116,7 @@ select what you need with the mouse. Lucid Viewer uses the text recognition buil
 <p align="center"><img src="docs/images/ocr.webp" width="800" alt="Every recognized word is framed, two lines are selected for copying"></p>
 
 ### Screenshot tool
-With the screenshot tool switched on (setup or Tools menu), <kbd>PrtScn</kbd> freezes the screen: drag a region or click a window, draw, pixelate, read the text, then copy or save.
+With the screenshot tool switched on (setup or Tools menu), <kbd>PrtScn</kbd> freezes the screen (or with a 3 s / 5 s delay): drag a region or click a window, draw, pixelate, blur, add step numbers, read the text, pin it floating on top of other windows (<kbd>Ctrl</kbd>+<kbd>P</kbd>), or copy and save.
 A magnifier shows the exact pixel and its color. <kbd>Shift</kbd>+<kbd>PrtScn</kbd> copies the text of a region directly.
 
 <p align="center"><img src="docs/images/screenshot-tool.webp" width="900" alt="Screenshot tool with a selected region, an arrow drawn into it and the tool bars"></p>
@@ -154,13 +154,13 @@ files of most cameras (via LibRaw). Other formats with a Windows codec installed
 
 Download from the [latest release](https://github.com/cemmgrgn/lucid-viewer/releases/latest):
 
-- **`LucidViewer-1.1.4-Setup-x64.exe`** (recommended). The setup asks what you want:
+- **`LucidViewer-1.2.0-Setup-x64.exe`** (recommended). The setup asks what you want:
   - desktop and Start menu shortcuts and the Explorer **Convert to** menu (on by default)
   - Lucid Viewer in *Open with* and *Default apps*
   - the AI model for background removal, downloaded during setup
   - start screen, recent photos, screenshot tool on <kbd>PrtScn</kbd>, theme and layout
-- **`LucidViewer-1.1.4-portable-x64.zip`**: extract anywhere and run `LucidViewer.exe`. Settings stay in that folder.
-- **`LucidViewer-1.1.4-Setup-arm64.exe`** and **`LucidViewer-1.1.4-portable-arm64.zip`**: native for Windows on ARM (the
+- **`LucidViewer-1.2.0-portable-x64.zip`**: extract anywhere and run `LucidViewer.exe`. Settings stay in that folder.
+- **`LucidViewer-1.2.0-Setup-arm64.exe`** and **`LucidViewer-1.2.0-portable-arm64.zip`**: native for Windows on ARM (the
   x64 version runs there in emulation).
 
 With [winget](https://learn.microsoft.com/windows/package-manager/) (once the package is accepted):
@@ -182,7 +182,7 @@ installation.
 | <kbd>F2</kbd> | Side panel | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | Copy text (OCR) |
 | <kbd>0</kbd>–<kbd>5</kbd> | Star rating | <kbd>Alt</kbd>+<kbd>Enter</kbd> | Metadata |
 | <kbd>Del</kbd> | Move to Recycle Bin | <kbd>PrtScn</kbd> | Screenshot tool |
-| <kbd>Alt</kbd>+<kbd>Home</kbd> | Start screen | <kbd>F1</kbd> | All shortcuts |
+| <kbd>Alt</kbd>+<kbd>Home</kbd> | Start screen | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> | Command palette |
 
 Every shortcut can be changed in **Help → Keyboard shortcuts**.
 

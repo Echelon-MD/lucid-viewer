@@ -3,6 +3,7 @@
 #include "SettingsProvider.h"
 #include "Helpers.h"
 #include "NLS.h"
+#include "CoreUtils.h"
 #include <gdiplus.h>
 #include <math.h>
 #include <algorithm>
@@ -17,6 +18,7 @@ CAnnotations::CAnnotations() {
 	m_nWidth = 4;
 	m_bDrawing = false;
 	m_nNextGroup = 1;
+	m_nNextStep = 1;
 	m_nTransformHandle = 0;
 	m_fStartX = m_fStartY = m_fStartLeft = m_fStartTop = m_fStartRight = m_fStartBottom = 0;
 	m_fViewScale = 1.0f;
@@ -24,14 +26,14 @@ CAnnotations::CAnnotations() {
 }
 
 void CAnnotations::BeginShape(float fX, float fY, double dZoom) {
-	if (m_eTool == TOOL_NONE || m_eTool == TOOL_TEXT || m_eTool == TOOL_REMOVE_COLOR || m_eTool == TOOL_SELECT) {
+	if (m_eTool == TOOL_NONE || m_eTool == TOOL_TEXT || m_eTool == TOOL_REMOVE_COLOR || m_eTool == TOOL_SELECT || m_eTool == TOOL_STEP) {
 		return;
 	}
 	CShape shape;
 	shape.Tool = m_eTool;
 	shape.Color = m_color;
 	float fWidth = (float)(m_nWidth / max(0.01, dZoom));
-	shape.Width = (m_eTool == TOOL_HIGHLIGHTER) ? fWidth * 4 : (m_eTool == TOOL_PIXELATE) ? (float)max(8, m_nWidth * 3) : fWidth;
+	shape.Width = (m_eTool == TOOL_HIGHLIGHTER) ? fWidth * 4 : (m_eTool == TOOL_PIXELATE || m_eTool == TOOL_BLUR) ? (float)max(8, m_nWidth * 3) : fWidth;
 	shape.Points.push_back(fX);
 	shape.Points.push_back(fY);
 	shape.Points.push_back(fX);
@@ -42,7 +44,7 @@ void CAnnotations::BeginShape(float fX, float fY, double dZoom) {
 	m_bDrawing = true;
 }
 
-void CAnnotations::ContinueShape(float fX, float fY) {
+void CAnnotations::ContinueShape(float fX, float fY, bool bConstrain) {
 	if (!m_bDrawing || m_shapes.empty()) {
 		return;
 	}
@@ -55,7 +57,12 @@ void CAnnotations::ContinueShape(float fX, float fY) {
 			shape.Points.push_back(fY);
 		}
 	} else {
-		// rectangle and arrow: start and end point
+		// rectangle, ellipse, filled rectangle, line, arrow, pixelate, blur: start and end point
+		if (bConstrain && (shape.Tool == TOOL_RECTANGLE || shape.Tool == TOOL_ELLIPSE || shape.Tool == TOOL_FILLED_RECT ||
+			shape.Tool == TOOL_LINE || shape.Tool == TOOL_ARROW)) {
+			bool bSnap45 = (shape.Tool == TOOL_LINE || shape.Tool == TOOL_ARROW);
+			CoreUtils::ConstrainShapeEndpoint(shape.Points[0], shape.Points[1], fX, fY, bSnap45, fX, fY);
+		}
 		shape.Points[2] = fX;
 		shape.Points[3] = fY;
 	}
@@ -81,8 +88,22 @@ void CAnnotations::AddText(float fX, float fY, double dZoom, LPCTSTR sText) {
 	m_shapes.push_back(shape);
 }
 
+void CAnnotations::AddStep(float fX, float fY, double dZoom) {
+	CShape shape;
+	shape.Tool = TOOL_STEP;
+	shape.Color = m_color;
+	// circle diameter in image pixels, scaled from line width setting
+	shape.Width = (float)(max(24, m_nWidth * 7) / max(0.01, dZoom));
+	shape.Points.push_back(fX);
+	shape.Points.push_back(fY);
+	shape.Text.Format(_T("%d"), m_nNextStep++);
+	shape.Group = m_nNextGroup++;
+	m_shapes.push_back(shape);
+}
+
 void CAnnotations::Undo() {
 	if (!m_shapes.empty()) {
+		if (m_shapes.back().Tool == TOOL_STEP && m_nNextStep > 1) m_nNextStep--;
 		m_shapes.pop_back();
 	}
 	m_bDrawing = false;
@@ -91,6 +112,7 @@ void CAnnotations::Undo() {
 
 void CAnnotations::Clear() {
 	m_shapes.clear();
+	m_nNextStep = 1;
 	m_bDrawing = false;
 	ClearSelection();
 }
@@ -107,6 +129,10 @@ void CAnnotations::GetShapeBounds(const CShape& shape, float& fLeft, float& fTop
 		// the text starts at the point, its size is estimated from the font size
 		fRight = p[0] + shape.Text.GetLength() * shape.Width * 0.62f;
 		fBottom = p[1] + shape.Width * 1.3f;
+	} else if (shape.Tool == TOOL_STEP && p.size() >= 2) {
+		float fRadius = shape.Width / 2.0f;
+		fLeft = p[0] - fRadius; fTop = p[1] - fRadius;
+		fRight = p[0] + fRadius; fBottom = p[1] + fRadius;
 	} else {
 		float fHalf = shape.Width / 2;
 		fLeft -= fHalf; fTop -= fHalf; fRight += fHalf; fBottom += fHalf;
@@ -216,13 +242,32 @@ void CAnnotations::Render(Gdiplus::Graphics& graphics) {
 	for (size_t nShape = 0; nShape < m_shapes.size(); nShape++) {
 		const CShape& shape = m_shapes[nShape];
 		const std::vector<float>& p = shape.Points;
-		if (shape.Tool == TOOL_PIXELATE) {
-			// the pixelation itself is done on the pixels, while dragging the rectangle is shown
+		if (shape.Tool == TOOL_PIXELATE || shape.Tool == TOOL_BLUR) {
+			// pixelation/blur is done directly on the pixels; while dragging show dashed rectangle
 			if (m_bDrawing && nShape + 1 == m_shapes.size()) {
 				Gdiplus::Pen dashPen(Gdiplus::Color(220, 255, 255, 255), 1.0f);
 				dashPen.SetDashStyle(Gdiplus::DashStyleDash);
 				graphics.DrawRectangle(&dashPen, min(p[0], p[2]), min(p[1], p[3]), fabs(p[2] - p[0]), fabs(p[3] - p[1]));
 			}
+			continue;
+		}
+		if (shape.Tool == TOOL_STEP && p.size() >= 2) {
+			float fDiameter = max(12.0f, shape.Width);
+			float fRadius = fDiameter / 2.0f;
+			Gdiplus::RectF circle(p[0] - fRadius, p[1] - fRadius, fDiameter, fDiameter);
+			Gdiplus::SolidBrush fill(ToColor(shape.Color, 255));
+			graphics.FillEllipse(&fill, circle);
+			Gdiplus::Pen border(Gdiplus::Color(230, 255, 255, 255), max(1.0f, fDiameter * 0.08f));
+			graphics.DrawEllipse(&border, circle);
+			int nLuma = GetRValue(shape.Color) * 299 + GetGValue(shape.Color) * 587 + GetBValue(shape.Color) * 114;
+			Gdiplus::SolidBrush textBrush(nLuma > 180000 ? Gdiplus::Color(255, 20, 20, 20) : Gdiplus::Color(255, 255, 255, 255));
+			Gdiplus::FontFamily fontFamily(L"Segoe UI");
+			float fFontSize = fDiameter * (shape.Text.GetLength() > 1 ? 0.48f : 0.58f);
+			Gdiplus::Font font(&fontFamily, fFontSize, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+			Gdiplus::StringFormat fmt;
+			fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+			fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+			graphics.DrawString(shape.Text, shape.Text.GetLength(), &font, circle, &fmt, &textBrush);
 			continue;
 		}
 		if (shape.Tool == TOOL_TEXT) {
@@ -252,6 +297,13 @@ void CAnnotations::Render(Gdiplus::Graphics& graphics) {
 			graphics.DrawLines(&pen, &points[0], (INT)points.size());
 		} else if (shape.Tool == TOOL_RECTANGLE) {
 			graphics.DrawRectangle(&pen, min(p[0], p[2]), min(p[1], p[3]), fabs(p[2] - p[0]), fabs(p[3] - p[1]));
+		} else if (shape.Tool == TOOL_ELLIPSE) {
+			graphics.DrawEllipse(&pen, min(p[0], p[2]), min(p[1], p[3]), fabs(p[2] - p[0]), fabs(p[3] - p[1]));
+		} else if (shape.Tool == TOOL_FILLED_RECT) {
+			Gdiplus::SolidBrush fillBrush(ToColor(shape.Color, 255));
+			graphics.FillRectangle(&fillBrush, min(p[0], p[2]), min(p[1], p[3]), fabs(p[2] - p[0]), fabs(p[3] - p[1]));
+		} else if (shape.Tool == TOOL_LINE) {
+			graphics.DrawLine(&pen, p[0], p[1], p[2], p[3]);
 		} else if (shape.Tool == TOOL_ARROW) {
 			Gdiplus::AdjustableArrowCap arrowCap(4.0f, 4.0f, TRUE);
 			pen.SetCustomEndCap(&arrowCap);
@@ -306,8 +358,15 @@ bool CAnnotations::TakeLastPixelate(CRect& rect) {
 	return rect.Width() > 1 && rect.Height() > 1;
 }
 
+bool CAnnotations::TakeLastBlur(CRect& rect) {
+	if (m_shapes.empty() || m_shapes.back().Tool != TOOL_BLUR) return false;
+	rect = GetShapeRect(m_shapes.back().Points);
+	m_shapes.pop_back();
+	return rect.Width() > 1 && rect.Height() > 1;
+}
+
 bool CAnnotations::HasPixelate() {
-	for (const CShape& shape : m_shapes) if (shape.Tool == TOOL_PIXELATE) return true;
+	for (const CShape& shape : m_shapes) if (shape.Tool == TOOL_PIXELATE || shape.Tool == TOOL_BLUR) return true;
 	return false;
 }
 
@@ -342,13 +401,70 @@ void CAnnotations::Pixelate(DWORD* pPixels, int nWidth, int nHeight, int nStride
 	}
 }
 
+void CAnnotations::Blur(DWORD* pPixels, int nWidth, int nHeight, int nStride, CRect rect, int nRadius) {
+	rect.IntersectRect(&rect, CRect(0, 0, nWidth, nHeight));
+	int nW = rect.Width(), nH = rect.Height();
+	if (nW < 2 || nH < 2 || nRadius < 1) return;
+	nRadius = min(nRadius, max(nW, nH));
+	std::vector<DWORD> bufA((size_t)nW * nH), bufB((size_t)nW * nH);
+	for (int y = 0; y < nH; y++) {
+		memcpy(&bufA[(size_t)y * nW], pPixels + (size_t)(rect.top + y) * nStride + rect.left, (size_t)nW * sizeof(DWORD));
+	}
+	int nBox = max(1, (int)(nRadius * 0.6));
+	int nWin = 2 * nBox + 1;
+	// 3-pass separable box blur closely approximates Gaussian blur in O(W*H)
+	for (int pass = 0; pass < 3; pass++) {
+		// Horizontal pass: bufA -> bufB
+		for (int y = 0; y < nH; y++) {
+			const DWORD* src = &bufA[(size_t)y * nW];
+			DWORD* dst = &bufB[(size_t)y * nW];
+			unsigned int sR = 0, sG = 0, sB = 0;
+			for (int k = -nBox; k <= nBox; k++) {
+				DWORD c = src[max(0, min(nW - 1, k))];
+				sB += c & 0xFF; sG += (c >> 8) & 0xFF; sR += (c >> 16) & 0xFF;
+			}
+			for (int x = 0; x < nW; x++) {
+				dst[x] = (src[x] & 0xFF000000) | ((sR / nWin) << 16) | ((sG / nWin) << 8) | (sB / nWin);
+				DWORD cOut = src[max(0, x - nBox)];
+				DWORD cIn = src[min(nW - 1, x + nBox + 1)];
+				sB += (cIn & 0xFF) - (cOut & 0xFF);
+				sG += ((cIn >> 8) & 0xFF) - ((cOut >> 8) & 0xFF);
+				sR += ((cIn >> 16) & 0xFF) - ((cOut >> 16) & 0xFF);
+			}
+		}
+		// Vertical pass: bufB -> bufA
+		for (int x = 0; x < nW; x++) {
+			unsigned int sR = 0, sG = 0, sB = 0;
+			for (int k = -nBox; k <= nBox; k++) {
+				DWORD c = bufB[(size_t)max(0, min(nH - 1, k)) * nW + x];
+				sB += c & 0xFF; sG += (c >> 8) & 0xFF; sR += (c >> 16) & 0xFF;
+			}
+			for (int y = 0; y < nH; y++) {
+				DWORD orig = bufB[(size_t)y * nW + x];
+				bufA[(size_t)y * nW + x] = (orig & 0xFF000000) | ((sR / nWin) << 16) | ((sG / nWin) << 8) | (sB / nWin);
+				DWORD cOut = bufB[(size_t)max(0, y - nBox) * nW + x];
+				DWORD cIn = bufB[(size_t)min(nH - 1, y + nBox + 1) * nW + x];
+				sB += (cIn & 0xFF) - (cOut & 0xFF);
+				sG += ((cIn >> 8) & 0xFF) - ((cOut >> 8) & 0xFF);
+				sR += ((cIn >> 16) & 0xFF) - ((cOut >> 16) & 0xFF);
+			}
+		}
+	}
+	for (int y = 0; y < nH; y++) {
+		memcpy(pPixels + (size_t)(rect.top + y) * nStride + rect.left, &bufA[(size_t)y * nW], (size_t)nW * sizeof(DWORD));
+	}
+}
+
 void CAnnotations::PixelateInto(void* pPixels, int nWidth, int nHeight, int nOffsetX, int nOffsetY) {
 	for (const CShape& shape : m_shapes) {
-		if (shape.Tool != TOOL_PIXELATE || shape.Points.size() < 4) continue;
+		if ((shape.Tool != TOOL_PIXELATE && shape.Tool != TOOL_BLUR) || shape.Points.size() < 4) continue;
 		CRect rect = GetShapeRect(shape.Points);
-		// the blocks are aligned to the rectangle, the same in the preview and in the result
 		rect.OffsetRect(-nOffsetX, -nOffsetY);
-		Pixelate((DWORD*)pPixels, nWidth, nHeight, nWidth, rect, (int)max(8.0f, shape.Width));
+		if (shape.Tool == TOOL_BLUR) {
+			Blur((DWORD*)pPixels, nWidth, nHeight, nWidth, rect, (int)max(8.0f, shape.Width));
+		} else {
+			Pixelate((DWORD*)pPixels, nWidth, nHeight, nWidth, rect, (int)max(8.0f, shape.Width));
+		}
 	}
 }
 

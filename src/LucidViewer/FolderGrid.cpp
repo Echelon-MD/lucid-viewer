@@ -2,6 +2,8 @@
 #include "FolderGrid.h"
 #include "NLS.h"
 #include "DarkUI.h"
+#include "CoreUtils.h"
+#include "ShellThumbnails.h"
 #include <gdiplus.h>
 #include <shobjidl.h>
 #include <map>
@@ -13,14 +15,6 @@
 #include <algorithm>
 
 using namespace Gdiplus;
-
-// The project targets an old _WIN32_IE, the thumbnail interface of Windows Vista is declared here (as in StartScreen.cpp)
-MIDL_INTERFACE("bcc18b79-ba16-442f-80c4-8a59c30c463b")
-IFolderGridImageFactory : public IUnknown {
-public:
-	virtual HRESULT STDMETHODCALLTYPE GetImage(SIZE size, int nFlags, HBITMAP* phBitmap) = 0;
-};
-static const int GRID_IMAGE_FACTORY_BIGGERSIZEOK = 0x1;
 
 static const int TILE_SIZE = 150;  // thumbnail area at 96 DPI
 static const int LABEL_HEIGHT = 22;
@@ -38,64 +32,12 @@ struct CFolderGrid::CThumbnails {
 	std::condition_variable Wake;
 	std::deque<CString> Queue;
 	std::set<CString> Loading;
-	std::map<CString, std::shared_ptr<Bitmap>> Images; // NULL: no thumbnail
+	CoreUtils::CLruCache<CString, std::shared_ptr<Bitmap>> Images; // NULL: no thumbnail
 	std::atomic<bool> Cancel;
 	HWND Window;
 	int Size;
-	CThumbnails() : Cancel(false), Window(NULL), Size(150) {}
+	CThumbnails() : Images(MAX_CACHED_THUMBNAILS), Cancel(false), Window(NULL), Size(150) {}
 };
-
-// Copy of the shell bitmap, top-down and premultiplied (see StartScreen.cpp)
-static std::shared_ptr<Bitmap> GridToBitmap(HBITMAP hBitmap) {
-	BITMAP info;
-	if (::GetObject(hBitmap, sizeof(info), &info) == 0 || info.bmWidth <= 0 || info.bmHeight == 0) return NULL;
-	int nWidth = info.bmWidth, nHeight = abs(info.bmHeight);
-	BITMAPINFO bmi = { 0 };
-	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-	bmi.bmiHeader.biWidth = nWidth;
-	bmi.bmiHeader.biHeight = -nHeight;
-	bmi.bmiHeader.biPlanes = 1;
-	bmi.bmiHeader.biBitCount = 32;
-	bmi.bmiHeader.biCompression = BI_RGB;
-	std::vector<BYTE> pixels((size_t)nWidth * nHeight * 4);
-	HDC hDC = ::GetDC(NULL);
-	int nLines = ::GetDIBits(hDC, hBitmap, 0, nHeight, &pixels[0], &bmi, DIB_RGB_COLORS);
-	::ReleaseDC(NULL, hDC);
-	if (nLines != nHeight) return NULL;
-	bool bAlpha = false;
-	for (size_t i = 3; i < pixels.size(); i += 4) {
-		if (pixels[i] != 0) { bAlpha = true; break; }
-	}
-	if (!bAlpha) {
-		for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
-	}
-	std::shared_ptr<Bitmap> pBitmap(new Bitmap(nWidth, nHeight, PixelFormat32bppPARGB));
-	BitmapData data;
-	Rect rect(0, 0, nWidth, nHeight);
-	if (pBitmap->GetLastStatus() != Ok || pBitmap->LockBits(&rect, ImageLockModeWrite, PixelFormat32bppPARGB, &data) != Ok) return NULL;
-	for (int y = 0; y < nHeight; y++) {
-		memcpy((BYTE*)data.Scan0 + (size_t)y * data.Stride, &pixels[(size_t)y * nWidth * 4], (size_t)nWidth * 4);
-	}
-	pBitmap->UnlockBits(&data);
-	return pBitmap;
-}
-
-static std::shared_ptr<Bitmap> LoadGridThumbnail(const CString& sPath, int nSize) {
-	typedef HRESULT (STDAPICALLTYPE *CreateItemFn)(PCWSTR, IBindCtx*, REFIID, void**);
-	static CreateItemFn createItem = (CreateItemFn)::GetProcAddress(::GetModuleHandle(_T("shell32.dll")), "SHCreateItemFromParsingName");
-	std::shared_ptr<Bitmap> pBitmap;
-	IFolderGridImageFactory* pFactory = NULL;
-	if (createItem != NULL && SUCCEEDED(createItem(sPath, NULL, __uuidof(IFolderGridImageFactory), (void**)&pFactory)) && pFactory != NULL) {
-		HBITMAP hBitmap = NULL;
-		SIZE size = { nSize, nSize };
-		if (SUCCEEDED(pFactory->GetImage(size, GRID_IMAGE_FACTORY_BIGGERSIZEOK, &hBitmap)) && hBitmap != NULL) {
-			pBitmap = GridToBitmap(hBitmap);
-			::DeleteObject(hBitmap);
-		}
-		pFactory->Release();
-	}
-	return pBitmap;
-}
 
 static void ThumbnailWorker(std::shared_ptr<CFolderGrid::CThumbnails> pThumbnails) {
 	HRESULT hr = ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -108,18 +50,17 @@ static void ThumbnailWorker(std::shared_ptr<CFolderGrid::CThumbnails> pThumbnail
 			if (pThumbnails->Cancel) break;
 			sPath = pThumbnails->Queue.front();
 			pThumbnails->Queue.pop_front();
-			if (pThumbnails->Images.count(sPath) != 0 || pThumbnails->Loading.count(sPath) != 0) continue;
+			if (pThumbnails->Images.Contains(sPath) || pThumbnails->Loading.count(sPath) != 0) continue;
 			pThumbnails->Loading.insert(sPath);
 			nSize = pThumbnails->Size;
 		}
-		std::shared_ptr<Bitmap> pBitmap = LoadGridThumbnail(sPath, nSize);
+		std::shared_ptr<Bitmap> pBitmap = ShellThumbnails::LoadThumbnail(sPath, nSize, false);
 		HWND hWnd = NULL;
 		{
 			std::lock_guard<std::mutex> lock(pThumbnails->Lock);
 			pThumbnails->Loading.erase(sPath);
 			if (pThumbnails->Cancel) break;
-			if (pThumbnails->Images.size() >= MAX_CACHED_THUMBNAILS) pThumbnails->Images.clear();
-			pThumbnails->Images[sPath] = pBitmap;
+			pThumbnails->Images.Put(sPath, pBitmap);
 			hWnd = pThumbnails->Window;
 		}
 		if (hWnd != NULL) ::InvalidateRect(hWnd, NULL, FALSE);
@@ -141,18 +82,25 @@ CFolderGrid::CFolderGrid(HWND hWnd) : m_hWnd(hWnd), m_bGroupByMonth(false), m_nF
 	m_pThumbnails->Size = S(TILE_SIZE);
 	unsigned nThreads = max(1u, min(3u, std::thread::hardware_concurrency()));
 	for (unsigned i = 0; i < nThreads; i++) {
-		std::thread(ThumbnailWorker, m_pThumbnails).detach();
+		m_workers.emplace_back(ThumbnailWorker, m_pThumbnails);
 	}
 }
 
 CFolderGrid::~CFolderGrid() {
-	std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
-	m_pThumbnails->Cancel = true;
-	m_pThumbnails->Window = NULL;
-	m_pThumbnails->Queue.clear();
-	// the GDI+ bitmaps are released here, not by a worker that may end after GDI+ was shut down
-	m_pThumbnails->Images.clear();
+	{
+		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+		m_pThumbnails->Cancel = true;
+		m_pThumbnails->Window = NULL;
+		m_pThumbnails->Queue.clear();
+	}
 	m_pThumbnails->Wake.notify_all();
+	for (std::thread& worker : m_workers) {
+		if (worker.joinable()) worker.join();
+	}
+	m_workers.clear();
+	// all workers have exited: GDI+ bitmaps are guaranteed to be released before GdiplusShutdown
+	std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+	m_pThumbnails->Images.Clear();
 }
 
 void CFolderGrid::SetItems(const std::vector<CItem>& items, bool bGroupByMonth, LPCTSTR sFocus) {
@@ -314,18 +262,20 @@ void CFolderGrid::Paint(HDC hDC, const CRect& clientRect) {
 				SolidBrush back(GridColor(bSelected ? colors.Selection : colors.ControlHot));
 				g.FillRectangle(&back, (REAL)rect.left - S(4), (REAL)rect.top - S(4), (REAL)rect.Width() + S(8), (REAL)rect.Height() + S(6));
 			}
-			auto iter = m_pThumbnails->Images.find(m_items[i].Path);
-			if (iter == m_pThumbnails->Images.end()) {
+			auto pEntry = m_pThumbnails->Images.Get(m_items[i].Path);
+			if (pEntry == nullptr) {
 				missing.push_back(m_items[i].Path);
 				SolidBrush placeholder(GridColor(colors.Control));
 				g.FillRectangle(&placeholder, tile);
-			} else if (iter->second) {
+			} else if (*pEntry) {
 				// the whole thumbnail, centered
-				Bitmap* pBitmap = iter->second.get();
+				Bitmap* pBitmap = pEntry->get();
 				float fWidth = (float)pBitmap->GetWidth(), fHeight = (float)pBitmap->GetHeight();
-				float fScale = min(tile.Width / fWidth, tile.Height / fHeight);
-				RectF target(tile.X + (tile.Width - fWidth * fScale) / 2, tile.Y + (tile.Height - fHeight * fScale) / 2, fWidth * fScale, fHeight * fScale);
-				g.DrawImage(pBitmap, target);
+				if (fWidth > 0 && fHeight > 0) {
+					float fScale = min(tile.Width / fWidth, tile.Height / fHeight);
+					RectF target(tile.X + (tile.Width - fWidth * fScale) / 2, tile.Y + (tile.Height - fHeight * fScale) / 2, fWidth * fScale, fHeight * fScale);
+					g.DrawImage(pBitmap, target);
+				}
 			} else {
 				SolidBrush placeholder(GridColor(colors.Control));
 				g.FillRectangle(&placeholder, tile);

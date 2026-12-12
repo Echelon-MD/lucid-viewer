@@ -370,6 +370,14 @@
 #define IDM_TIMELINE			16700	// :KeyMap: thumbnails of the folder sorted by the date taken, grouped by month
 #define IDM_SEARCH_PHOTOS		16710	// :KeyMap: search photos in a folder and its sub folders by tag, stars, date and name
 #define IDM_METADATA_CHOOSE_FIELDS	16720	// :KeyMap: choose the fields shown on the metadata tab of the information panel
+#define IDM_COMMAND_PALETTE			16730	// :KeyMap: open the searchable command palette
+#define IDM_SCREENSHOT_DELAY_3		16740	// :KeyMap: take a screenshot after a 3 second delay
+#define IDM_SCREENSHOT_DELAY_5		16741	// :KeyMap: take a screenshot after a 5 second delay
+#define IDM_ANIM_PLAY_PAUSE			16750	// :KeyMap: play or pause an animated image (GIF, APNG, WebP)
+#define IDM_ANIM_PREV_FRAME			16751	// :KeyMap: step to the previous frame of an animated image
+#define IDM_ANIM_NEXT_FRAME			16752	// :KeyMap: step to the next frame of an animated image
+#define IDM_ANIM_SPEED				16753	// :KeyMap: cycle animation playback speed (0.5x, 1x, 2x)
+#define IDM_ANIM_SAVE_FRAME			16754	// :KeyMap: save the current frame of an animated image as PNG
 
 #define IDM_CROP_SEL		20000
 #define IDM_LOSSLESS_CROP_SEL 20010

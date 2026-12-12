@@ -115,3 +115,4 @@ Ctrl+Shift+R            IDM_ROTATE_180_LOSSLESS
 G                       IDM_FOLDER_GRID
 Shift+G                 IDM_TIMELINE
 Ctrl+F                  IDM_SEARCH_PHOTOS
+Ctrl+Shift+P            IDM_COMMAND_PALETTE

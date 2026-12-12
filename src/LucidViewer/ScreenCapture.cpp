@@ -6,8 +6,11 @@
 #include "NLS.h"
 #include "SettingsProvider.h"
 #include "HelpersGUI.h"
+#include "CoreUtils.h"
 #include <gdiplus.h>
 #include <dwmapi.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <vector>
@@ -525,6 +528,213 @@ static BOOL CALLBACK EnumWindowProc(HWND hWnd, LPARAM lParam) {
 	return TRUE;
 }
 
+// Captures GPU-composited and fullscreen DirectX/Vulkan/HDR game frames directly via DXGI Desktop Duplication,
+// overwriting the GDI baseline for each monitor that succeeds. Dynamically loads d3d11.dll and dxgi.dll so
+// there are no hard link dependencies on either x64 or ARM64.
+static void OverlayCaptureWithDXGI(CScreen& screen) {
+	typedef HRESULT(WINAPI* CreateDXGIFactory1Fn)(REFIID, void**);
+	typedef HRESULT(WINAPI* D3D11CreateDeviceFn)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+		const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+
+	HMODULE hDxgi = ::LoadLibrary(_T("dxgi.dll"));
+	HMODULE hD3d11 = ::LoadLibrary(_T("d3d11.dll"));
+	if (hDxgi == NULL || hD3d11 == NULL) {
+		if (hDxgi) ::FreeLibrary(hDxgi);
+		if (hD3d11) ::FreeLibrary(hD3d11);
+		return;
+	}
+	CreateDXGIFactory1Fn pCreateFactory = (CreateDXGIFactory1Fn)::GetProcAddress(hDxgi, "CreateDXGIFactory1");
+	D3D11CreateDeviceFn pCreateDevice = (D3D11CreateDeviceFn)::GetProcAddress(hD3d11, "D3D11CreateDevice");
+	if (pCreateFactory == NULL || pCreateDevice == NULL) {
+		::FreeLibrary(hDxgi);
+		::FreeLibrary(hD3d11);
+		return;
+	}
+
+	IDXGIFactory1* pFactory = NULL;
+	if (FAILED(pCreateFactory(__uuidof(IDXGIFactory1), (void**)&pFactory)) || pFactory == NULL) {
+		::FreeLibrary(hDxgi);
+		::FreeLibrary(hD3d11);
+		return;
+	}
+
+	for (UINT nAdapter = 0;; nAdapter++) {
+		IDXGIAdapter1* pAdapter = NULL;
+		if (pFactory->EnumAdapters1(nAdapter, &pAdapter) == DXGI_ERROR_NOT_FOUND) break;
+		if (pAdapter == NULL) continue;
+
+		// Check whether this adapter has any attached desktop outputs before creating a D3D11 device
+		bool bHasAttached = false;
+		for (UINT nOut = 0;; nOut++) {
+			IDXGIOutput* pTestOut = NULL;
+			if (pAdapter->EnumOutputs(nOut, &pTestOut) == DXGI_ERROR_NOT_FOUND) break;
+			if (pTestOut != NULL) {
+				DXGI_OUTPUT_DESC desc = { 0 };
+				if (SUCCEEDED(pTestOut->GetDesc(&desc)) && desc.AttachedToDesktop) {
+					bHasAttached = true;
+				}
+				pTestOut->Release();
+			}
+			if (bHasAttached) break;
+		}
+		if (!bHasAttached) {
+			pAdapter->Release();
+			continue;
+		}
+
+		ID3D11Device* pDevice = NULL;
+		ID3D11DeviceContext* pContext = NULL;
+		D3D_FEATURE_LEVEL flOut = D3D_FEATURE_LEVEL_11_0;
+		static const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
+		HRESULT hrDev = pCreateDevice(pAdapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+			levels, (UINT)(sizeof(levels) / sizeof(levels[0])), D3D11_SDK_VERSION, &pDevice, &flOut, &pContext);
+		if (FAILED(hrDev) || pDevice == NULL || pContext == NULL) {
+			if (pContext) pContext->Release();
+			if (pDevice) pDevice->Release();
+			pAdapter->Release();
+			continue;
+		}
+
+		for (UINT nOut = 0;; nOut++) {
+			IDXGIOutput* pOutput = NULL;
+			if (pAdapter->EnumOutputs(nOut, &pOutput) == DXGI_ERROR_NOT_FOUND) break;
+			if (pOutput == NULL) continue;
+
+			DXGI_OUTPUT_DESC outDesc = { 0 };
+			if (SUCCEEDED(pOutput->GetDesc(&outDesc)) && outDesc.AttachedToDesktop) {
+				IDXGIOutput1* pOutput1 = NULL;
+				if (SUCCEEDED(pOutput->QueryInterface(__uuidof(IDXGIOutput1), (void**)&pOutput1)) && pOutput1 != NULL) {
+					IDXGIOutputDuplication* pDupl = NULL;
+					if (SUCCEEDED(pOutput1->DuplicateOutput(pDevice, &pDupl)) && pDupl != NULL) {
+						ID3D11Texture2D* pStaging = NULL;
+						D3D11_TEXTURE2D_DESC stagedDesc = { 0 };
+						bool bHaveFrame = false;
+
+						// Acquire a fresh frame: the very first call after DuplicateOutput may return a 0-timestamp
+						// snapshot; copy it as safety fallback and give actively-rendering games one short retry.
+						for (int nTry = 0; nTry < 4; nTry++) {
+							DXGI_OUTDUPL_FRAME_INFO frameInfo = { 0 };
+							IDXGIResource* pRes = NULL;
+							HRESULT hrAcq = pDupl->AcquireNextFrame(nTry == 0 ? 50 : 35, &frameInfo, &pRes);
+							if (hrAcq == DXGI_ERROR_WAIT_TIMEOUT) {
+								if (bHaveFrame) break;
+								continue;
+							}
+							if (FAILED(hrAcq) || pRes == NULL) {
+								break;
+							}
+							ID3D11Texture2D* pTex = NULL;
+							if (SUCCEEDED(pRes->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&pTex)) && pTex != NULL) {
+								D3D11_TEXTURE2D_DESC texDesc = { 0 };
+								pTex->GetDesc(&texDesc);
+								if (pStaging == NULL) {
+									stagedDesc = texDesc;
+									stagedDesc.Usage = D3D11_USAGE_STAGING;
+									stagedDesc.BindFlags = 0;
+									stagedDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+									stagedDesc.MiscFlags = 0;
+									stagedDesc.MipLevels = 1;
+									stagedDesc.ArraySize = 1;
+									pDevice->CreateTexture2D(&stagedDesc, NULL, &pStaging);
+								}
+								if (pStaging != NULL) {
+									pContext->CopyResource(pStaging, pTex);
+									bHaveFrame = true;
+								}
+								pTex->Release();
+							}
+							pRes->Release();
+							pDupl->ReleaseFrame();
+							if (bHaveFrame && frameInfo.LastPresentTime.QuadPart != 0) {
+								break;
+							}
+						}
+
+						if (bHaveFrame && pStaging != NULL) {
+							int nDstLeft = outDesc.DesktopCoordinates.left - screen.Left;
+							int nDstTop = outDesc.DesktopCoordinates.top - screen.Top;
+							int nMonW = outDesc.DesktopCoordinates.right - outDesc.DesktopCoordinates.left;
+							int nMonH = outDesc.DesktopCoordinates.bottom - outDesc.DesktopCoordinates.top;
+							if ((int)stagedDesc.Width == nMonW && (int)stagedDesc.Height == nMonH) {
+								D3D11_MAPPED_SUBRESOURCE mapped = { 0 };
+								if (SUCCEEDED(pContext->Map(pStaging, 0, D3D11_MAP_READ, 0, &mapped)) && mapped.pData != NULL) {
+									int nStartX = max(0, -nDstLeft);
+									int nStartY = max(0, -nDstTop);
+									int nEndX = min(nMonW, screen.Width - nDstLeft);
+									int nEndY = min(nMonH, screen.Height - nDstTop);
+									const BYTE* pBase = (const BYTE*)mapped.pData;
+
+									if (stagedDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || stagedDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+										for (int y = nStartY; y < nEndY; y++) {
+											const DWORD* pSrc = (const DWORD*)(pBase + (size_t)y * mapped.RowPitch) + nStartX;
+											DWORD* pDst = &screen.Pixels[(size_t)(nDstTop + y) * screen.Width + (nDstLeft + nStartX)];
+											int nCols = nEndX - nStartX;
+											for (int x = 0; x < nCols; x++) {
+												pDst[x] = pSrc[x] | 0xFF000000u;
+											}
+										}
+									} else if (stagedDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || stagedDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
+										for (int y = nStartY; y < nEndY; y++) {
+											const DWORD* pSrc = (const DWORD*)(pBase + (size_t)y * mapped.RowPitch) + nStartX;
+											DWORD* pDst = &screen.Pixels[(size_t)(nDstTop + y) * screen.Width + (nDstLeft + nStartX)];
+											int nCols = nEndX - nStartX;
+											for (int x = 0; x < nCols; x++) {
+												DWORD px = pSrc[x];
+												DWORD r = px & 0xFFu;
+												DWORD g = (px >> 8) & 0xFFu;
+												DWORD b = (px >> 16) & 0xFFu;
+												pDst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+											}
+										}
+									} else if (stagedDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+										for (int y = nStartY; y < nEndY; y++) {
+											const DWORD* pSrc = (const DWORD*)(pBase + (size_t)y * mapped.RowPitch) + nStartX;
+											DWORD* pDst = &screen.Pixels[(size_t)(nDstTop + y) * screen.Width + (nDstLeft + nStartX)];
+											int nCols = nEndX - nStartX;
+											for (int x = 0; x < nCols; x++) {
+												DWORD px = pSrc[x];
+												DWORD r = ((px & 0x3FFu) * 255u + 511u) / 1023u;
+												DWORD g = (((px >> 10) & 0x3FFu) * 255u + 511u) / 1023u;
+												DWORD b = (((px >> 20) & 0x3FFu) * 255u + 511u) / 1023u;
+												pDst[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+											}
+										}
+									} else if (stagedDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+										for (int y = nStartY; y < nEndY; y++) {
+											const uint16_t* pSrc = (const uint16_t*)(pBase + (size_t)y * mapped.RowPitch) + (size_t)nStartX * 4;
+											DWORD* pDst = &screen.Pixels[(size_t)(nDstTop + y) * screen.Width + (nDstLeft + nStartX)];
+											int nCols = nEndX - nStartX;
+											for (int x = 0; x < nCols; x++) {
+												uint8_t r = CoreUtils::LinearToSrgb8(CoreUtils::HalfFloatToLinear(pSrc[x * 4 + 0]));
+												uint8_t g = CoreUtils::LinearToSrgb8(CoreUtils::HalfFloatToLinear(pSrc[x * 4 + 1]));
+												uint8_t b = CoreUtils::LinearToSrgb8(CoreUtils::HalfFloatToLinear(pSrc[x * 4 + 2]));
+												pDst[x] = 0xFF000000u | ((DWORD)r << 16) | ((DWORD)g << 8) | (DWORD)b;
+											}
+										}
+									}
+									pContext->Unmap(pStaging, 0);
+								}
+							}
+						}
+						if (pStaging) pStaging->Release();
+						pDupl->Release();
+					}
+					pOutput1->Release();
+				}
+			}
+			pOutput->Release();
+		}
+
+		pContext->Release();
+		pDevice->Release();
+		pAdapter->Release();
+	}
+
+	pFactory->Release();
+	::FreeLibrary(hDxgi);
+	::FreeLibrary(hD3d11);
+}
+
 static bool CaptureScreen(CScreen& screen) {
 	screen.Left = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
 	screen.Top = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -549,6 +759,11 @@ static bool CaptureScreen(CScreen& screen) {
 		::SelectObject(hMemDC, hOld);
 		::DeleteDC(hMemDC);
 		::GdiFlush();
+
+		// Overlay each monitor with DXGI Desktop Duplication so fullscreen DirectX/Vulkan/HDR games capture cleanly
+		OverlayCaptureWithDXGI(screen);
+		bOK = true;
+
 		size_t nPixels = (size_t)screen.Width * screen.Height;
 		for (size_t i = 0; i < nPixels; i++) {
 			DWORD c = screen.Pixels[i] | 0xFF000000;
@@ -568,17 +783,18 @@ static bool CaptureScreen(CScreen& screen) {
 
 class COverlay {
 public:
-	enum EResult { RESULT_NONE, RESULT_OCR };
+	enum EResult { RESULT_NONE, RESULT_OCR, RESULT_PIN };
 
 	COverlay(CScreen& screen, EMode eMode);
 	~COverlay();
 
-	// Shows the overlay until the user closes it, returns RESULT_OCR with the cropped pixels if text shall be recognized
+	// Shows the overlay until the user closes it, returns RESULT_OCR or RESULT_PIN with the cropped pixels
 	EResult Run(std::vector<DWORD>& cropPixels, int& nCropWidth, int& nCropHeight);
+	CPoint SelectionScreenOrigin() const { return CPoint(m_selection.left + m_screen.Left, m_selection.top + m_screen.Top); }
 
 private:
-	enum EButton { BTN_PEN = 1, BTN_HIGHLIGHTER, BTN_RECTANGLE, BTN_ARROW, BTN_TEXT, BTN_PIXELATE, BTN_COLOR, BTN_WIDTH, BTN_UNDO,
-		BTN_OCR, BTN_OPEN, BTN_SAVE, BTN_COPY, BTN_CLOSE, BTN_COPY_TEXT, BTN_SWATCH };
+	enum EButton { BTN_PEN = 1, BTN_HIGHLIGHTER, BTN_LINE, BTN_ARROW, BTN_RECTANGLE, BTN_ELLIPSE, BTN_FILLED_RECT, BTN_TEXT, BTN_PIXELATE, BTN_BLUR, BTN_STEP, BTN_COLOR, BTN_WIDTH, BTN_UNDO,
+		BTN_OCR, BTN_PIN, BTN_OPEN, BTN_SAVE, BTN_COPY, BTN_CLOSE, BTN_COPY_TEXT, BTN_SWATCH };
 	enum EDrag { DRAG_NONE, DRAG_NEW, DRAG_MOVE, DRAG_RESIZE, DRAG_DRAW, DRAG_TEXT };
 	struct CTextWord {
 		CRect Rect; // screen bitmap coordinates
@@ -742,15 +958,28 @@ COverlay::EResult COverlay::Run(std::vector<DWORD>& cropPixels, int& nCropWidth,
 		return RESULT_NONE;
 	}
 	OnMouseMove(m_mouse);
-	::ShowWindow(m_hWnd, SW_SHOW);
-	::SetForegroundWindow(m_hWnd);
-	::SetFocus(m_hWnd);
+	::SetWindowPos(m_hWnd, HWND_TOPMOST, m_screen.Left, m_screen.Top, m_screen.Width, m_screen.Height, SWP_SHOWWINDOW);
+	// Reliably activate overlay above fullscreen game windows
+	HWND hFg = ::GetForegroundWindow();
+	DWORD dwCurThread = ::GetCurrentThreadId();
+	DWORD dwFgThread = (hFg != NULL) ? ::GetWindowThreadProcessId(hFg, NULL) : 0;
+	if (dwFgThread != 0 && dwFgThread != dwCurThread) {
+		::AttachThreadInput(dwFgThread, dwCurThread, TRUE);
+		::BringWindowToTop(m_hWnd);
+		::SetForegroundWindow(m_hWnd);
+		::SetFocus(m_hWnd);
+		::AttachThreadInput(dwFgThread, dwCurThread, FALSE);
+	} else {
+		::BringWindowToTop(m_hWnd);
+		::SetForegroundWindow(m_hWnd);
+		::SetFocus(m_hWnd);
+	}
 	MSG msg;
 	while (!m_bDone && ::GetMessage(&msg, NULL, 0, 0) > 0) {
 		::TranslateMessage(&msg);
 		::DispatchMessage(&msg);
 	}
-	if (m_eResult == RESULT_OCR) {
+	if (m_eResult == RESULT_OCR || m_eResult == RESULT_PIN) {
 		GetCrop(cropPixels, nCropWidth, nCropHeight);
 	}
 	::DestroyWindow(m_hWnd);
@@ -851,28 +1080,41 @@ void COverlay::Layout() {
 	int nMonitor = FindMonitor(m_selection.CenterPoint());
 	CRect work = m_screen.Monitors.empty() ? CRect(0, 0, m_screen.Width, m_screen.Height) : m_screen.Monitors[nMonitor];
 
-	// drawing tools: vertical bar right of the selection, else left of it, else inside
+	// drawing tools: compact 2-column vertical bar right of the selection, else left of it, else inside
 	struct { EButton Id; wchar_t Glyph; LPCTSTR Text; LPCTSTR Tooltip; } tools[] = {
 		{ BTN_PEN, 0xE76D, _T("P"), _T("Pen") },
 		{ BTN_HIGHLIGHTER, 0xE7E6, _T("H"), _T("Highlighter") },
-		{ BTN_RECTANGLE, 0xE739, _T("R"), _T("Rectangle") },
-		{ BTN_ARROW, 0xE72A, _T("A"), _T("Arrow") },
+		{ BTN_LINE, 0, _T("/"), _T("Line (Shift: 45\x00B0)") },
+		{ BTN_ARROW, 0, _T("->"), _T("Arrow (Shift: 45\x00B0)") },
+		{ BTN_RECTANGLE, 0, _T("R"), _T("Rectangle (Shift: square)") },
+		{ BTN_ELLIPSE, 0, _T("O"), _T("Ellipse / Circle (Shift: circle)") },
+		{ BTN_FILLED_RECT, 0, _T("F"), _T("Filled rectangle (Shift: square)") },
 		{ BTN_TEXT, 0xE8D2, _T("T"), _T("Text") },
-		{ BTN_PIXELATE, 0, _T("\x25A6"), _T("Pixelate (hide an area)") },
+		{ BTN_PIXELATE, 0, _T("Px"), _T("Pixelate (hide an area)") },
+		{ BTN_BLUR, 0, _T("Bl"), _T("Blur (hide an area)") },
+		{ BTN_STEP, 0, _T("1"), _T("Step number (1, 2, 3)") },
 		{ BTN_COLOR, 0, _T(""), _T("Color") },
 		{ BTN_WIDTH, 0, _T(""), _T("Line width") },
 		{ BTN_UNDO, 0xE7A7, _T("U"), _T("Undo (Ctrl+Z)") },
 	};
-	int nToolCount = (m_bTextLayer || m_eMode == MODE_TEXT) ? 0 : sizeof(tools) / sizeof(tools[0]);
-	int nBarHeight = nToolCount * nButton + (nToolCount - 1) * nGap + 2 * nPad;
-	int nBarWidth = nButton + 2 * nPad;
+	int nToolCount = (m_bTextLayer || m_eMode == MODE_TEXT) ? 0 : (int)(sizeof(tools) / sizeof(tools[0]));
+	int nCols = 2;
+	int nRows = (nToolCount + nCols - 1) / nCols;
+	int nBarHeight = nRows * nButton + max(0, nRows - 1) * nGap + 2 * nPad;
+	int nBarWidth = nCols * nButton + (nCols - 1) * nGap + 2 * nPad;
 	int nX = m_selection.right + S(8);
 	if (nX + nBarWidth > work.right) nX = m_selection.left - S(8) - nBarWidth;
 	if (nX < work.left) nX = m_selection.right - nBarWidth - S(8);
+	int nToolBarLeft = nX;
+	int nToolBarRight = nX + nBarWidth;
 	int nY = max((int)work.top + S(8), min((int)m_selection.top, (int)work.bottom - nBarHeight - S(8)));
 	for (int i = 0; i < nToolCount; i++) {
+		int nCol = i % nCols;
+		int nRow = i / nCols;
+		int nBx = nX + nPad + nCol * (nButton + nGap);
+		int nBy = nY + nPad + nRow * (nButton + nGap);
 		CButton button = { tools[i].Id, tools[i].Glyph, tools[i].Text, tools[i].Tooltip,
-			CRect(nX + nPad, nY + nPad + i * (nButton + nGap), nX + nPad + nButton, nY + nPad + i * (nButton + nGap) + nButton), CLR_INVALID };
+			CRect(nBx, nBy, nBx + nButton, nBy + nButton), CLR_INVALID };
 		m_buttons.push_back(button);
 	}
 
@@ -886,6 +1128,7 @@ void COverlay::Layout() {
 		actions.push_back({ BTN_COPY_TEXT, 0, _T("Copy all text"), _T("Copies all recognized text") });
 	}
 	if (m_eMode == MODE_CAPTURE) {
+		actions.push_back({ BTN_PIN, 0xE718, _T("Pin"), _T("Pin to screen (Ctrl+P)") });
 		actions.push_back({ BTN_OPEN, 0xE8E5, _T("O"), _T("Open in Lucid Viewer") });
 		actions.push_back({ BTN_SAVE, 0xE74E, _T("S"), _T("Save (Ctrl+S)") });
 		actions.push_back({ BTN_COPY, 0xE8C8, _T("C"), _T("Copy (Ctrl+C)") });
@@ -921,15 +1164,16 @@ void COverlay::Layout() {
 		nButtonX += nWidth + nGap;
 	}
 
-	// color swatches left (or right) of the color button
+	// color swatches left (or right) of the 2-column tool bar
 	if (m_bColorPopup) {
 		CRect colorRect;
 		for (const CButton& button : m_buttons) if (button.Id == BTN_COLOR) colorRect = button.Rect;
 		int nSwatch = S(26);
 		int nCount = sizeof(s_palette) / sizeof(s_palette[0]);
 		int nWidth = nCount * nSwatch + (nCount - 1) * nGap;
-		int nStartX = colorRect.left - S(12) - nWidth;
-		if (nStartX < work.left) nStartX = colorRect.right + S(12);
+		int nStartX = nToolBarLeft - S(10) - nWidth;
+		if (nStartX < work.left) nStartX = nToolBarRight + S(10);
+		if (nStartX + nWidth > work.right) nStartX = max((int)work.left + S(4), (int)work.right - nWidth - S(4));
 		for (int i = 0; i < nCount; i++) {
 			int nSwatchX = nStartX + i * (nSwatch + nGap);
 			int nSwatchY = colorRect.top + (colorRect.Height() - nSwatch) / 2;
@@ -1019,12 +1263,67 @@ void COverlay::PaintButton(const CButton& button, bool bHover, bool bChecked) {
 		return;
 	}
 	if (button.Id == BTN_WIDTH) {
-		// a line as thick as the drawings
-		int nLine = max(1, S(m_annotations.GetWidth()));
-		CRect line(rect.left + S(8), rect.CenterPoint().y - nLine / 2, rect.right - S(8), rect.CenterPoint().y - nLine / 2 + nLine);
-		HBRUSH hBrush = ::CreateSolidBrush(COLOR_TEXT);
-		::FillRect(hDC, &line, hBrush);
-		::DeleteObject(hBrush);
+		// a rounded pill bar representing current line thickness
+		int nLine = max(2, min(S(10), S(m_annotations.GetWidth())));
+		CRect line(rect.left + S(7), rect.CenterPoint().y - nLine / 2, rect.right - S(7), rect.CenterPoint().y - nLine / 2 + nLine);
+		FillRound(hDC, line, COLOR_TEXT, nLine);
+		return;
+	}
+	// Crisp anti-aliased vector icons for geometric & privacy tools
+	if (button.Id == BTN_LINE || button.Id == BTN_ARROW || button.Id == BTN_RECTANGLE || button.Id == BTN_ELLIPSE ||
+		button.Id == BTN_FILLED_RECT || button.Id == BTN_PIXELATE || button.Id == BTN_BLUR || button.Id == BTN_STEP) {
+		Gdiplus::Graphics g(hDC);
+		g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		float fStroke = max(1.6f, S(2) * 0.9f);
+		Gdiplus::Color fg(255, GetRValue(COLOR_TEXT), GetGValue(COLOR_TEXT), GetBValue(COLOR_TEXT));
+		Gdiplus::Pen pen(fg, fStroke);
+		pen.SetStartCap(Gdiplus::LineCapRound);
+		pen.SetEndCap(Gdiplus::LineCapRound);
+		Gdiplus::SolidBrush brush(fg);
+		float l = (float)(rect.left + S(8));
+		float t = (float)(rect.top + S(8));
+		float r = (float)(rect.right - S(8));
+		float b = (float)(rect.bottom - S(8));
+		float w = r - l, h = b - t;
+		if (button.Id == BTN_LINE) {
+			g.DrawLine(&pen, l, b, r, t);
+		} else if (button.Id == BTN_ARROW) {
+			g.DrawLine(&pen, l, b, r, t);
+			float ah = w * 0.42f;
+			g.DrawLine(&pen, r, t, r - ah, t);
+			g.DrawLine(&pen, r, t, r, t + ah);
+		} else if (button.Id == BTN_RECTANGLE) {
+			g.DrawRectangle(&pen, l, t + h * 0.12f, w, h * 0.76f);
+		} else if (button.Id == BTN_ELLIPSE) {
+			g.DrawEllipse(&pen, l, t + h * 0.08f, w, h * 0.84f);
+		} else if (button.Id == BTN_FILLED_RECT) {
+			g.FillRectangle(&brush, l, t + h * 0.12f, w, h * 0.76f);
+		} else if (button.Id == BTN_PIXELATE) {
+			float cell = w / 3.0f;
+			for (int ry = 0; ry < 3; ry++) {
+				for (int rx = 0; rx < 3; rx++) {
+					BYTE a = ((rx + ry) % 2 == 0) ? 235 : 95;
+					Gdiplus::SolidBrush cb(Gdiplus::Color(a, 240, 240, 240));
+					g.FillRectangle(&cb, l + rx * cell, t + ry * cell, cell - 0.5f, cell - 0.5f);
+				}
+			}
+		} else if (button.Id == BTN_BLUR) {
+			// Concentric soft rings representing Gaussian blur
+			Gdiplus::SolidBrush b1(Gdiplus::Color(70, 240, 240, 240));
+			Gdiplus::SolidBrush b2(Gdiplus::Color(145, 240, 240, 240));
+			Gdiplus::SolidBrush b3(Gdiplus::Color(240, 240, 240, 240));
+			g.FillEllipse(&b1, l, t, w, h);
+			g.FillEllipse(&b2, l + w * 0.18f, t + h * 0.18f, w * 0.64f, h * 0.64f);
+			g.FillEllipse(&b3, l + w * 0.34f, t + h * 0.34f, w * 0.32f, h * 0.32f);
+		} else if (button.Id == BTN_STEP) {
+			g.DrawEllipse(&pen, l, t, w, h);
+			Gdiplus::FontFamily ff(L"Segoe UI");
+			Gdiplus::Font font(&ff, h * 0.62f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+			Gdiplus::StringFormat fmt;
+			fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+			fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+			g.DrawString(L"1", 1, &font, Gdiplus::RectF(l, t + 0.5f, w, h), &fmt, &brush);
+		}
 		return;
 	}
 	::SetBkMode(hDC, TRANSPARENT);
@@ -1142,12 +1441,15 @@ void COverlay::Paint(HDC hDC, const CRect& paintRect) {
 		for (int i = 0; i < (int)m_buttons.size(); i++) {
 			const CButton& button = m_buttons[i];
 			bool bChecked = (button.Id == BTN_PEN && eTool == CAnnotations::TOOL_PEN) || (button.Id == BTN_HIGHLIGHTER && eTool == CAnnotations::TOOL_HIGHLIGHTER) ||
-				(button.Id == BTN_RECTANGLE && eTool == CAnnotations::TOOL_RECTANGLE) || (button.Id == BTN_ARROW && eTool == CAnnotations::TOOL_ARROW) ||
+				(button.Id == BTN_LINE && eTool == CAnnotations::TOOL_LINE) || (button.Id == BTN_ARROW && eTool == CAnnotations::TOOL_ARROW) ||
+				(button.Id == BTN_RECTANGLE && eTool == CAnnotations::TOOL_RECTANGLE) || (button.Id == BTN_ELLIPSE && eTool == CAnnotations::TOOL_ELLIPSE) ||
+				(button.Id == BTN_FILLED_RECT && eTool == CAnnotations::TOOL_FILLED_RECT) ||
 				(button.Id == BTN_TEXT && eTool == CAnnotations::TOOL_TEXT) || (button.Id == BTN_PIXELATE && eTool == CAnnotations::TOOL_PIXELATE) ||
+				(button.Id == BTN_BLUR && eTool == CAnnotations::TOOL_BLUR) || (button.Id == BTN_STEP && eTool == CAnnotations::TOOL_STEP) ||
 				(button.Id == BTN_COLOR && m_bColorPopup);
 			PaintButton(button, i == m_nHoverButton, bChecked);
 		}
-		// tooltip beside the hovered button, away from the selection
+		// tooltip beside the hovered button, clamped inside the current monitor work area
 		if (m_nHoverButton >= 0 && m_buttons[m_nHoverButton].Tooltip != NULL) {
 			const CButton& button = m_buttons[m_nHoverButton];
 			LPCTSTR sTip = CNLS::GetString(button.Tooltip);
@@ -1155,14 +1457,19 @@ void COverlay::Paint(HDC hDC, const CRect& paintRect) {
 			CRect tipRect(0, 0, 0, 0);
 			::DrawText(hMem, sTip, -1, &tipRect, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
 			tipRect.InflateRect(S(8), S(4));
+			CRect monWork = m_screen.Monitors.empty() ? CRect(0, 0, m_screen.Width, m_screen.Height) : m_screen.Monitors[FindMonitor(button.Rect.CenterPoint())];
 			if (button.Id <= BTN_UNDO) {
-				bool bRight = button.Rect.left >= m_selection.right;
-				int nX = bRight ? button.Rect.right + S(12) : button.Rect.left - S(12) - tipRect.Width();
+				bool bRight = toolBar.left >= m_selection.right;
+				int nX = bRight ? toolBar.right + S(12) : toolBar.left - S(12) - tipRect.Width();
+				if (nX + tipRect.Width() > monWork.right - S(4)) nX = toolBar.left - S(12) - tipRect.Width();
+				if (nX < monWork.left + S(4)) nX = toolBar.right + S(12);
 				tipRect.OffsetRect(nX - tipRect.left, button.Rect.CenterPoint().y - tipRect.Height() / 2 - tipRect.top);
 			} else {
 				bool bBelow = button.Rect.top >= m_selection.bottom;
 				int nY = bBelow ? button.Rect.bottom + S(12) : button.Rect.top - S(12) - tipRect.Height();
-				tipRect.OffsetRect(button.Rect.CenterPoint().x - tipRect.Width() / 2 - tipRect.left, nY - tipRect.top);
+				int nX = button.Rect.CenterPoint().x - tipRect.Width() / 2;
+				nX = max((int)monWork.left + S(4), min(nX, (int)monWork.right - tipRect.Width() - S(4)));
+				tipRect.OffsetRect(nX - tipRect.left, nY - tipRect.top);
 			}
 			FillRound(hMem, tipRect, COLOR_BAR, S(6), COLOR_BAR_BORDER);
 			::SetBkMode(hMem, TRANSPARENT);
@@ -1293,10 +1600,15 @@ void COverlay::OnButton(EButton eButton, int nIndex) {
 	switch (eButton) {
 		case BTN_PEN: eTool = CAnnotations::TOOL_PEN; break;
 		case BTN_HIGHLIGHTER: eTool = CAnnotations::TOOL_HIGHLIGHTER; break;
-		case BTN_RECTANGLE: eTool = CAnnotations::TOOL_RECTANGLE; break;
+		case BTN_LINE: eTool = CAnnotations::TOOL_LINE; break;
 		case BTN_ARROW: eTool = CAnnotations::TOOL_ARROW; break;
+		case BTN_RECTANGLE: eTool = CAnnotations::TOOL_RECTANGLE; break;
+		case BTN_ELLIPSE: eTool = CAnnotations::TOOL_ELLIPSE; break;
+		case BTN_FILLED_RECT: eTool = CAnnotations::TOOL_FILLED_RECT; break;
 		case BTN_TEXT: eTool = CAnnotations::TOOL_TEXT; break;
 		case BTN_PIXELATE: eTool = CAnnotations::TOOL_PIXELATE; break;
+		case BTN_BLUR: eTool = CAnnotations::TOOL_BLUR; break;
+		case BTN_STEP: eTool = CAnnotations::TOOL_STEP; break;
 		case BTN_COLOR:
 			m_bColorPopup = !m_bColorPopup;
 			UpdateWindow();
@@ -1328,6 +1640,7 @@ void COverlay::OnButton(EButton eButton, int nIndex) {
 			m_nTextStart = m_nTextEnd = -1;
 			CopySelectedText();
 			return;
+		case BTN_PIN: Close(RESULT_PIN); return;
 		case BTN_OPEN: OpenInViewer(); return;
 		case BTN_SAVE: Save(); return;
 		case BTN_COPY: Copy(); return;
@@ -1387,6 +1700,11 @@ void COverlay::OnLButtonDown(CPoint pt, bool bDoubleClick) {
 				::InvalidateRect(m_hWnd, &m_selection, FALSE);
 			}
 			::SetForegroundWindow(m_hWnd);
+			return;
+		}
+		if (bInside && eTool == CAnnotations::TOOL_STEP) {
+			m_annotations.AddStep((float)pt.x, (float)pt.y, 1.0);
+			::InvalidateRect(m_hWnd, &m_selection, FALSE);
 			return;
 		}
 		if (bInside && eTool != CAnnotations::TOOL_NONE) {
@@ -1457,7 +1775,7 @@ void COverlay::OnMouseMove(CPoint pt) {
 			break;
 		}
 		case DRAG_DRAW:
-			m_annotations.ContinueShape((float)pt.x, (float)pt.y);
+			m_annotations.ContinueShape((float)pt.x, (float)pt.y, (::GetKeyState(VK_SHIFT) & 0x8000) != 0);
 			::InvalidateRect(m_hWnd, &m_selection, FALSE);
 			return;
 		case DRAG_TEXT: {
@@ -1594,6 +1912,8 @@ void COverlay::OnKeyDown(UINT nKey) {
 		}
 	} else if (bCtrl && nKey == 'S') {
 		Save();
+	} else if (bCtrl && nKey == 'P' && m_eMode == MODE_CAPTURE) {
+		Close(RESULT_PIN);
 	} else if (bCtrl && nKey == 'Z') {
 		m_annotations.Undo();
 		::InvalidateRect(m_hWnd, &m_selection, FALSE);
@@ -1808,13 +2128,282 @@ void COverlay::Close(EResult eResult) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////////
+// Pinned floating screenshot window (Pin to Screen)
+///////////////////////////////////////////////////////////////////////////////////
+
+struct CPinnedShot {
+	std::vector<DWORD> Pixels;
+	int Width = 0;
+	int Height = 0;
+	double Scale = 1.0;
+	bool Dragging = false;
+	CPoint DragOffset;
+	bool QuitOnClose = false;
+};
+
+static int s_nPinnedCount = 0;
+
+static LRESULT CALLBACK PinnedShotWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+	CPinnedShot* pShot = (CPinnedShot*)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
+	switch (nMsg) {
+		case WM_NCCREATE:
+			::SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCT*)lParam)->lpCreateParams);
+			s_nPinnedCount++;
+			return TRUE;
+		case WM_PAINT:
+			if (pShot != NULL) {
+				PAINTSTRUCT ps;
+				HDC hDC = ::BeginPaint(hWnd, &ps);
+				CRect rc;
+				::GetClientRect(hWnd, &rc);
+				BITMAPINFO bmi = { 0 };
+				bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+				bmi.bmiHeader.biWidth = pShot->Width;
+				bmi.bmiHeader.biHeight = -pShot->Height;
+				bmi.bmiHeader.biPlanes = 1;
+				bmi.bmiHeader.biBitCount = 32;
+				bmi.bmiHeader.biCompression = BI_RGB;
+				::SetStretchBltMode(hDC, HALFTONE);
+				::StretchDIBits(hDC, 1, 1, max(1, rc.Width() - 2), max(1, rc.Height() - 2),
+					0, 0, pShot->Width, pShot->Height, pShot->Pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+				HBRUSH hBorder = ::CreateSolidBrush(COLOR_ACCENT);
+				::FrameRect(hDC, &rc, hBorder);
+				::DeleteObject(hBorder);
+				::EndPaint(hWnd, &ps);
+				return 0;
+			}
+			break;
+		case WM_LBUTTONDOWN:
+			if (pShot != NULL) {
+				CRect rc;
+				::GetWindowRect(hWnd, &rc);
+				CPoint pt;
+				::GetCursorPos(&pt);
+				pShot->Dragging = true;
+				pShot->DragOffset = CPoint(pt.x - rc.left, pt.y - rc.top);
+				::SetCapture(hWnd);
+			}
+			return 0;
+		case WM_MOUSEMOVE:
+			if (pShot != NULL && pShot->Dragging) {
+				CPoint pt;
+				::GetCursorPos(&pt);
+				::SetWindowPos(hWnd, HWND_TOPMOST, pt.x - pShot->DragOffset.x, pt.y - pShot->DragOffset.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+			}
+			return 0;
+		case WM_LBUTTONUP:
+			if (pShot != NULL && pShot->Dragging) {
+				pShot->Dragging = false;
+				::ReleaseCapture();
+			}
+			return 0;
+		case WM_LBUTTONDBLCLK:
+			::DestroyWindow(hWnd);
+			return 0;
+		case WM_RBUTTONUP:
+			if (pShot != NULL) {
+				HMENU hMenu = ::CreatePopupMenu();
+				::AppendMenu(hMenu, MF_STRING, 1, CNLS::GetString(_T("Copy (Ctrl+C)")));
+				::AppendMenu(hMenu, MF_STRING, 2, CNLS::GetString(_T("Reset zoom (100%)")));
+				::AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
+				::AppendMenu(hMenu, MF_STRING, 3, CNLS::GetString(_T("Close (Esc)")));
+				CPoint pt;
+				::GetCursorPos(&pt);
+				int nCmd = ::TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, NULL);
+				::DestroyMenu(hMenu);
+				if (nCmd == 1) CopyPixelsToClipboard(hWnd, pShot->Pixels, pShot->Width, pShot->Height);
+				else if (nCmd == 2) {
+					pShot->Scale = 1.0;
+					::SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, pShot->Width + 2, pShot->Height + 2, SWP_NOMOVE | SWP_NOACTIVATE);
+					::InvalidateRect(hWnd, NULL, FALSE);
+				} else if (nCmd == 3) {
+					::DestroyWindow(hWnd);
+				}
+			}
+			return 0;
+		case WM_MOUSEWHEEL:
+			if (pShot != NULL) {
+				short nDelta = GET_WHEEL_DELTA_WPARAM(wParam);
+				pShot->Scale = max(0.25, min(4.0, pShot->Scale * (nDelta > 0 ? 1.1 : 1.0 / 1.1)));
+				int nW = max(24, (int)(pShot->Width * pShot->Scale)) + 2;
+				int nH = max(24, (int)(pShot->Height * pShot->Scale)) + 2;
+				::SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, nW, nH, SWP_NOMOVE | SWP_NOACTIVATE);
+				::InvalidateRect(hWnd, NULL, FALSE);
+			}
+			return 0;
+		case WM_KEYDOWN:
+			if (wParam == VK_ESCAPE) {
+				::DestroyWindow(hWnd);
+				return 0;
+			}
+			if (pShot != NULL && (::GetKeyState(VK_CONTROL) & 0x8000) != 0 && wParam == 'C') {
+				CopyPixelsToClipboard(hWnd, pShot->Pixels, pShot->Width, pShot->Height);
+				return 0;
+			}
+			break;
+		case WM_NCDESTROY:
+			if (pShot != NULL) {
+				bool bQuit = pShot->QuitOnClose;
+				delete pShot;
+				::SetWindowLongPtr(hWnd, GWLP_USERDATA, 0);
+				if (--s_nPinnedCount <= 0 && bQuit) {
+					::PostQuitMessage(0);
+				}
+			}
+			return 0;
+	}
+	return ::DefWindowProc(hWnd, nMsg, wParam, lParam);
+}
+
+static void ShowPinnedWindow(const std::vector<DWORD>& pixels, int nWidth, int nHeight, CPoint ptScreen, bool bRunMessageLoop) {
+	if (pixels.empty() || nWidth <= 0 || nHeight <= 0) return;
+	HINSTANCE hInstance = ::GetModuleHandle(NULL);
+	WNDCLASS wc = { 0 };
+	wc.style = CS_DBLCLKS;
+	wc.lpfnWndProc = PinnedShotWndProc;
+	wc.hInstance = hInstance;
+	wc.hCursor = ::LoadCursor(NULL, IDC_SIZEALL);
+	wc.lpszClassName = _T("LucidViewerPinnedShot");
+	::RegisterClass(&wc);
+
+	CPinnedShot* pShot = new CPinnedShot;
+	pShot->Pixels = pixels;
+	pShot->Width = nWidth;
+	pShot->Height = nHeight;
+	pShot->QuitOnClose = bRunMessageLoop;
+
+	HWND hWnd = ::CreateWindowEx(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, _T("LucidViewerPinnedShot"),
+		CNLS::GetString(_T("Pinned screenshot")), WS_POPUP | WS_VISIBLE,
+		ptScreen.x - 1, ptScreen.y - 1, nWidth + 2, nHeight + 2, NULL, NULL, hInstance, pShot);
+	if (hWnd == NULL) {
+		delete pShot;
+		return;
+	}
+	::SetForegroundWindow(hWnd);
+	if (bRunMessageLoop) {
+		MSG msg;
+		while (::GetMessage(&msg, NULL, 0, 0) > 0) {
+			::TranslateMessage(&msg);
+			::DispatchMessage(&msg);
+		}
+	}
+}
+
+///////////////////////////////////////////////////////////////////////////////////
+// Delayed capture countdown overlay (3 s / 5 s, Esc cancels)
+///////////////////////////////////////////////////////////////////////////////////
+
+struct CCountdownState {
+	int Remaining = 0;
+	bool Cancelled = false;
+	bool Done = false;
+	HFONT hFont = NULL;
+};
+
+static LRESULT CALLBACK CountdownWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+	CCountdownState* pState = (CCountdownState*)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
+	switch (nMsg) {
+		case WM_NCCREATE:
+			::SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCT*)lParam)->lpCreateParams);
+			return TRUE;
+		case WM_TIMER:
+			if (pState != NULL && wParam == 1) {
+				if (--pState->Remaining <= 0) {
+					::KillTimer(hWnd, 1);
+					pState->Done = true;
+					::PostMessage(hWnd, WM_NULL, 0, 0);
+				} else {
+					::InvalidateRect(hWnd, NULL, FALSE);
+				}
+			}
+			return 0;
+		case WM_KEYDOWN:
+			if (pState != NULL && wParam == VK_ESCAPE) {
+				pState->Cancelled = true;
+				pState->Done = true;
+				::PostMessage(hWnd, WM_NULL, 0, 0);
+			}
+			return 0;
+		case WM_PAINT:
+			if (pState != NULL) {
+				PAINTSTRUCT ps;
+				HDC hDC = ::BeginPaint(hWnd, &ps);
+				CRect rc;
+				::GetClientRect(hWnd, &rc);
+				FillRound(hDC, rc, COLOR_BAR, 10, COLOR_ACCENT);
+				HGDIOBJ hOld = ::SelectObject(hDC, pState->hFont);
+				::SetBkMode(hDC, TRANSPARENT);
+				::SetTextColor(hDC, COLOR_TEXT);
+				CString sText;
+				sText.Format(CNLS::GetString(_T("Screenshot in %d s (Esc to cancel)")), pState->Remaining);
+				::DrawText(hDC, sText, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+				::SelectObject(hDC, hOld);
+				::EndPaint(hWnd, &ps);
+				return 0;
+			}
+			break;
+	}
+	return ::DefWindowProc(hWnd, nMsg, wParam, lParam);
+}
+
+static bool WaitDelayCountdown(int nSeconds) {
+	if (nSeconds <= 0) return true;
+	HINSTANCE hInstance = ::GetModuleHandle(NULL);
+	WNDCLASS wc = { 0 };
+	wc.lpfnWndProc = CountdownWndProc;
+	wc.hInstance = hInstance;
+	wc.hCursor = ::LoadCursor(NULL, IDC_ARROW);
+	wc.lpszClassName = _T("LucidViewerCountdown");
+	::RegisterClass(&wc);
+
+	CCountdownState state;
+	state.Remaining = nSeconds;
+	NONCLIENTMETRICS ncm = { sizeof(ncm) };
+	::SystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+	state.hFont = ::CreateFontIndirect(&ncm.lfMessageFont);
+
+	RECT work = { 0 };
+	::SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0);
+	int nW = 260, nH = 44;
+	HWND hWnd = ::CreateWindowEx(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+		_T("LucidViewerCountdown"), _T(""), WS_POPUP | WS_VISIBLE,
+		work.right - nW - 20, work.top + 20, nW, nH, NULL, NULL, hInstance, &state);
+	if (hWnd == NULL) {
+		::DeleteObject(state.hFont);
+		::Sleep(nSeconds * 1000);
+		return true;
+	}
+	::SetTimer(hWnd, 1, 1000, NULL);
+	MSG msg;
+	while (!state.Done) {
+		if ((::GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+			state.Cancelled = true;
+			break;
+		}
+		while (::PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+			::TranslateMessage(&msg);
+			::DispatchMessage(&msg);
+		}
+		::MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+	}
+	::DestroyWindow(hWnd);
+	::DeleteObject(state.hFont);
+	if (!state.Cancelled) ::Sleep(80); // let DWM remove the countdown window before capturing
+	return !state.Cancelled;
+}
+
+///////////////////////////////////////////////////////////////////////////////////
 // Capture run (once or from the tray)
 ///////////////////////////////////////////////////////////////////////////////////
 
-static void RunCapture(EMode eMode, bool bWaitForToast) {
+static void RunCapture(EMode eMode, bool bWaitForToast, int nDelaySeconds = 0) {
 	static bool s_bRunning = false;
 	if (s_bRunning) return;
 	s_bRunning = true;
+	if (nDelaySeconds > 0 && !WaitDelayCountdown(nDelaySeconds)) {
+		s_bRunning = false;
+		return;
+	}
 	{
 		CPerMonitorDpiScope dpiScope;
 		CScreen screen;
@@ -1822,7 +2411,11 @@ static void RunCapture(EMode eMode, bool bWaitForToast) {
 			COverlay overlay(screen, eMode);
 			std::vector<DWORD> pixels;
 			int nWidth = 0, nHeight = 0;
-			if (overlay.Run(pixels, nWidth, nHeight) == COverlay::RESULT_OCR && nWidth > 0 && nHeight > 0) {
+			COverlay::EResult eResult = overlay.Run(pixels, nWidth, nHeight);
+			if (eResult == COverlay::RESULT_PIN && nWidth > 0 && nHeight > 0) {
+				CPoint ptOrigin = overlay.SelectionScreenOrigin();
+				ShowPinnedWindow(pixels, nWidth, nHeight, ptOrigin, bWaitForToast);
+			} else if (eResult == COverlay::RESULT_OCR && nWidth > 0 && nHeight > 0) {
 				HCURSOR hOldCursor = ::SetCursor(::LoadCursor(NULL, IDC_WAIT));
 				CString sText, sError;
 				bool bOK = RecognizeText(pixels, nWidth, nHeight, sText, sError);
@@ -1864,11 +2457,47 @@ static void RunCapture(EMode eMode, bool bWaitForToast) {
 static const UINT WM_TRAY_NOTIFY = WM_APP + 1;
 static const UINT WM_TRAY_CAPTURE = WM_APP + 2;
 static const int HOTKEY_CAPTURE = 1, HOTKEY_TEXT = 2;
-static const int TRAY_CAPTURE = 1, TRAY_TEXT = 2, TRAY_FOLDER = 3, TRAY_AUTOSTART = 4, TRAY_KEYBOARD_SETTINGS = 5, TRAY_EXIT = 6;
+static const int TRAY_CAPTURE = 1, TRAY_TEXT = 2, TRAY_FOLDER = 3, TRAY_AUTOSTART = 4, TRAY_KEYBOARD_SETTINGS = 5, TRAY_EXIT = 6, TRAY_CAPTURE_3 = 7, TRAY_CAPTURE_5 = 8;
 static const LPCTSTR RUN_KEY = _T("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 static const LPCTSTR RUN_VALUE = _T("Lucid Viewer Screenshot");
 static UINT s_nTaskbarCreated = 0;
 static CString s_sHotkeyText[3];
+
+// Low-level keyboard hook for reliable hotkeys inside fullscreen games (where WM_HOTKEY is often suppressed)
+static HHOOK s_hKeyHook = NULL;
+static HWND s_hTrayWnd = NULL;
+static UINT s_hookMod[3] = { 0, 0, 0 };
+static UINT s_hookKey[3] = { 0, 0, 0 };
+static ULONGLONG s_nLastHotkeyTriggerTick = 0;
+
+static bool MatchesCurrentModifiers(UINT nExpectedMod) {
+	UINT nActual = 0;
+	if ((::GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) nActual |= MOD_CONTROL;
+	if ((::GetAsyncKeyState(VK_MENU) & 0x8000) != 0) nActual |= MOD_ALT;
+	if ((::GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) nActual |= MOD_SHIFT;
+	if (((::GetAsyncKeyState(VK_LWIN) | ::GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0) nActual |= MOD_WIN;
+	return nActual == (nExpectedMod & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN));
+}
+
+static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+	if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && s_hTrayWnd != NULL) {
+		const KBDLLHOOKSTRUCT* pkb = (const KBDLLHOOKSTRUCT*)lParam;
+		if ((pkb->flags & LLKHF_INJECTED) == 0) {
+			// Check Text hotkey first (e.g. Shift+PrintScreen) before plain PrintScreen
+			for (int nId = HOTKEY_TEXT; nId >= HOTKEY_CAPTURE; nId--) {
+				if (s_hookKey[nId] != 0 && pkb->vkCode == s_hookKey[nId] && MatchesCurrentModifiers(s_hookMod[nId])) {
+					ULONGLONG nNow = ::GetTickCount64();
+					if (nNow - s_nLastHotkeyTriggerTick > 350) {
+						s_nLastHotkeyTriggerTick = nNow;
+						::PostMessage(s_hTrayWnd, WM_TRAY_CAPTURE, nId == HOTKEY_TEXT ? MODE_TEXT : MODE_CAPTURE, 0);
+					}
+					return 1; // prevent game/Snipping Tool from swallowing or double-handling the key
+				}
+			}
+		}
+	}
+	return ::CallNextHookEx(s_hKeyHook, nCode, wParam, lParam);
+}
 
 // "Shift+PrintScreen", "Ctrl+Alt+S", "F12"
 static bool ParseHotkey(LPCTSTR sHotkey, UINT& nModifiers, UINT& nKey) {
@@ -1988,6 +2617,8 @@ static void ShowTrayMenu(HWND hWnd) {
 	CString sCapture = CString(CNLS::GetString(_T("Take screenshot"))) + _T("\t") + s_sHotkeyText[HOTKEY_CAPTURE];
 	CString sText = CString(CNLS::GetString(_T("Copy text from screen"))) + _T("\t") + s_sHotkeyText[HOTKEY_TEXT];
 	::AppendMenu(hMenu, MF_STRING, TRAY_CAPTURE, sCapture);
+	::AppendMenu(hMenu, MF_STRING, TRAY_CAPTURE_3, CNLS::GetString(_T("Take screenshot (3 s delay)")));
+	::AppendMenu(hMenu, MF_STRING, TRAY_CAPTURE_5, CNLS::GetString(_T("Take screenshot (5 s delay)")));
 	::AppendMenu(hMenu, MF_STRING, TRAY_TEXT, sText);
 	::AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
 	::AppendMenu(hMenu, MF_STRING, TRAY_FOLDER, CNLS::GetString(_T("Open screenshot folder")));
@@ -2006,6 +2637,8 @@ static void ShowTrayMenu(HWND hWnd) {
 	::DestroyMenu(hMenu);
 	switch (nCommand) {
 		case TRAY_CAPTURE: ::PostMessage(hWnd, WM_TRAY_CAPTURE, MODE_CAPTURE, 0); break;
+		case TRAY_CAPTURE_3: ::PostMessage(hWnd, WM_TRAY_CAPTURE, MODE_CAPTURE, 3); break;
+		case TRAY_CAPTURE_5: ::PostMessage(hWnd, WM_TRAY_CAPTURE, MODE_CAPTURE, 5); break;
 		case TRAY_TEXT: ::PostMessage(hWnd, WM_TRAY_CAPTURE, MODE_TEXT, 0); break;
 		case TRAY_FOLDER: ::ShellExecute(NULL, _T("open"), GetScreenshotFolder(), NULL, NULL, SW_SHOWNORMAL); break;
 		case TRAY_AUTOSTART: SetAutostart(!IsAutostartEnabled()); break;
@@ -2020,12 +2653,17 @@ static LRESULT CALLBACK TrayWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM 
 		return 0;
 	}
 	switch (nMsg) {
-		case WM_HOTKEY:
-			// the capture runs after this message, the hotkey message must return first
-			::PostMessage(hWnd, WM_TRAY_CAPTURE, wParam == HOTKEY_TEXT ? MODE_TEXT : MODE_CAPTURE, 0);
+		case WM_HOTKEY: {
+			ULONGLONG nNow = ::GetTickCount64();
+			if (nNow - s_nLastHotkeyTriggerTick > 350) {
+				s_nLastHotkeyTriggerTick = nNow;
+				// the capture runs after this message, the hotkey message must return first
+				::PostMessage(hWnd, WM_TRAY_CAPTURE, wParam == HOTKEY_TEXT ? MODE_TEXT : MODE_CAPTURE, 0);
+			}
 			return 0;
+		}
 		case WM_TRAY_CAPTURE:
-			RunCapture((EMode)wParam, false);
+			RunCapture((EMode)wParam, false, (int)lParam);
 			return 0;
 		case WM_TRAY_NOTIFY:
 			if (lParam == WM_LBUTTONUP) {
@@ -2035,6 +2673,11 @@ static LRESULT CALLBACK TrayWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM 
 			}
 			return 0;
 		case WM_DESTROY:
+			if (s_hKeyHook != NULL) {
+				::UnhookWindowsHookEx(s_hKeyHook);
+				s_hKeyHook = NULL;
+			}
+			s_hTrayWnd = NULL;
 			AddTrayIcon(hWnd, false);
 			::UnregisterHotKey(hWnd, HOTKEY_CAPTURE);
 			::UnregisterHotKey(hWnd, HOTKEY_TEXT);
@@ -2064,25 +2707,45 @@ static int RunTray() {
 	if (hWnd == NULL) return 1;
 	RemoveLegacyTray();
 
+	s_hTrayWnd = hWnd;
+	s_hookMod[HOTKEY_CAPTURE] = s_hookMod[HOTKEY_TEXT] = 0;
+	s_hookKey[HOTKEY_CAPTURE] = s_hookKey[HOTKEY_TEXT] = 0;
+
 	CString sHotkeys[3] = { _T(""), CSettingsProvider::This().ScreenshotHotkey(), CSettingsProvider::This().ScreenshotTextHotkey() };
 	CString sFailed;
+	bool bAnyParsed = false;
 	for (int nHotkey = HOTKEY_CAPTURE; nHotkey <= HOTKEY_TEXT; nHotkey++) {
 		s_sHotkeyText[nHotkey] = sHotkeys[nHotkey];
 		UINT nModifiers, nKey;
 		if (sHotkeys[nHotkey].IsEmpty()) continue;
-		if (!ParseHotkey(sHotkeys[nHotkey], nModifiers, nKey) || !::RegisterHotKey(hWnd, nHotkey, nModifiers, nKey)) {
+		if (!ParseHotkey(sHotkeys[nHotkey], nModifiers, nKey)) {
 			sFailed += (sFailed.IsEmpty() ? _T("") : _T(", ")) + sHotkeys[nHotkey];
 			s_sHotkeyText[nHotkey].Empty();
+			continue;
 		}
+		s_hookMod[nHotkey] = nModifiers;
+		s_hookKey[nHotkey] = nKey;
+		bAnyParsed = true;
+		if (!::RegisterHotKey(hWnd, nHotkey, nModifiers, nKey)) {
+			// RegisterHotKey may fail if Windows Snipping Tool or another app claims PrintScreen;
+			// the low-level keyboard hook below acts as a fallback (also works in fullscreen games).
+			if (s_hKeyHook == NULL) {
+				s_hKeyHook = ::SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, hInstance, 0);
+			}
+			if (s_hKeyHook == NULL) {
+				sFailed += (sFailed.IsEmpty() ? _T("") : _T(", ")) + sHotkeys[nHotkey];
+				s_sHotkeyText[nHotkey].Empty();
+			}
+		}
+	}
+	if (bAnyParsed && s_hKeyHook == NULL) {
+		s_hKeyHook = ::SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, hInstance, 0);
 	}
 	AddTrayIcon(hWnd, true);
 	if (!sFailed.IsEmpty()) {
 		CString sMessage;
 		sMessage.Format(CNLS::GetString(_T("The shortcut %s is used by another program. It can be changed in the INI file (ScreenshotHotkey).")), (LPCTSTR)sFailed);
 		ShowBalloon(hWnd, CNLS::GetString(_T("Lucid Viewer screenshot")), sMessage);
-	} else if (IsPrintScreenTakenBySnippingTool() && (sHotkeys[HOTKEY_CAPTURE].Find(_T("PrintScreen")) >= 0 || sHotkeys[HOTKEY_TEXT].Find(_T("PrintScreen")) >= 0)) {
-		ShowBalloon(hWnd, CNLS::GetString(_T("Lucid Viewer screenshot")),
-			CNLS::GetString(_T("Windows opens the Snipping Tool with the Print Screen key. Switch this off in Settings > Accessibility > Keyboard (right click on this icon).")));
 	}
 
 	MSG msg;
@@ -2112,18 +2775,35 @@ bool IsCommandLine(LPCTSTR sCommandLine) {
 	return HasArgument(sCommandLine, _T("/tray")) || HasArgument(sCommandLine, _T("/capture")) || HasArgument(sCommandLine, _T("/capturetext"));
 }
 
+static int ParseDelayArgument(LPCTSTR sCommandLine) {
+	if (sCommandLine == NULL) return 0;
+	CString sLower(sCommandLine);
+	sLower.MakeLower();
+	int nPos = sLower.Find(_T("/delay:"));
+	if (nPos < 0) return 0;
+	int nSec = _ttoi(sLower.Mid(nPos + 7));
+	return max(0, min(30, nSec));
+}
+
 int RunCommandLine(LPCTSTR sCommandLine) {
 	CNLS::ReadStringTable(CNLS::GetStringTableFileName(CSettingsProvider::This().Language()));
 	Ocr::SetPreferredLanguage(CSettingsProvider::This().OcrLanguage());
 	if (HasArgument(sCommandLine, _T("/tray"))) {
 		return RunTray();
 	}
-	RunCapture(HasArgument(sCommandLine, _T("/capturetext")) ? MODE_TEXT : MODE_CAPTURE, true);
+	int nDelay = ParseDelayArgument(sCommandLine);
+	RunCapture(HasArgument(sCommandLine, _T("/capturetext")) ? MODE_TEXT : MODE_CAPTURE, true, nDelay);
 	return 0;
 }
 
-void Start(EMode eMode) {
-	::ShellExecute(NULL, _T("open"), GetExeName(), eMode == MODE_TEXT ? _T("/capturetext") : _T("/capture"), NULL, SW_SHOWNORMAL);
+void Start(EMode eMode, int nDelaySeconds) {
+	CString sArgs = (eMode == MODE_TEXT) ? _T("/capturetext") : _T("/capture");
+	if (nDelaySeconds > 0) {
+		CString sDelay;
+		sDelay.Format(_T(" /delay:%d"), nDelaySeconds);
+		sArgs += sDelay;
+	}
+	::ShellExecute(NULL, _T("open"), GetExeName(), sArgs, NULL, SW_SHOWNORMAL);
 }
 
 void StartTray() {

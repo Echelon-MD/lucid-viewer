@@ -532,7 +532,7 @@ const CResizeFilter& CResizeFilterCache::GetFilter(int nSourceSize, int nTargetS
 
 void CResizeFilterCache::ReleaseFilter(const CResizeFilter& filter) {
 	
-	const int MAX_SIZE = 4;
+	const int MAX_SIZE = 16;
 
 	Helpers::CAutoCriticalSection autoCriticalSection(m_csList);
 	const_cast<CResizeFilter&>(filter).m_nRefCnt--;

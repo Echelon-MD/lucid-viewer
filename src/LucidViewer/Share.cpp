@@ -21,14 +21,20 @@ using namespace winrt::Windows::Storage;
 namespace Share {
 
 	static DataTransferManager s_manager{ nullptr };
+	static HWND s_hLastWnd = NULL;
 	static winrt::event_token s_token;
 	static std::wstring s_sFileName;
 
 	bool ShareFile(HWND hWnd, LPCWSTR sFileName) {
 		try {
 			auto interop = winrt::get_activation_factory<DataTransferManager, IDataTransferManagerInterop>();
+			if (s_manager != nullptr && s_hLastWnd != hWnd) {
+				s_manager.DataRequested(s_token);
+				s_manager = nullptr;
+			}
 			if (s_manager == nullptr) {
 				winrt::check_hresult(interop->GetForWindow(hWnd, winrt::guid_of<DataTransferManager>(), winrt::put_abi(s_manager)));
+				s_hLastWnd = hWnd;
 				s_token = s_manager.DataRequested([](DataTransferManager const&, DataRequestedEventArgs const& args) {
 					DataRequest request = args.Request();
 					DataRequestDeferral deferral = request.GetDeferral();
@@ -37,8 +43,11 @@ namespace Share {
 					request.Data().Properties().Title(winrt::hstring(nSlash == std::wstring::npos ? sFile : sFile.substr(nSlash + 1)));
 					// the request is answered asynchronously, the UI thread must not wait
 					StorageFile::GetFileFromPathAsync(sFile).Completed([request, deferral](auto const& operation, winrt::Windows::Foundation::AsyncStatus status) {
-						if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
-							request.Data().SetStorageItems({ operation.GetResults() });
+						try {
+							if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
+								request.Data().SetStorageItems({ operation.GetResults() });
+							}
+						} catch (...) {
 						}
 						deferral.Complete();
 					});
@@ -86,7 +95,7 @@ namespace Share {
 
 	bool DragFile(HWND hWnd, LPCWSTR sFileName) {
 		bool bSuccess = false;
-		::OleInitialize(NULL); // drag and drop needs OLE, does nothing if already initialized
+		HRESULT hrOle = ::OleInitialize(NULL); // drag and drop needs OLE
 		IShellItem* pItem = NULL;
 		if (SUCCEEDED(::SHCreateItemFromParsingName(sFileName, NULL, IID_PPV_ARGS(&pItem)))) {
 			IDataObject* pData = NULL;
@@ -97,6 +106,9 @@ namespace Share {
 				pData->Release();
 			}
 			pItem->Release();
+		}
+		if (SUCCEEDED(hrOle)) {
+			::OleUninitialize();
 		}
 		return bSuccess;
 	}

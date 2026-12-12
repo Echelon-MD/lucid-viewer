@@ -65,6 +65,7 @@
 #include "StartScreen.h"
 #include "UpdateCheck.h"
 #include "FolderGrid.h"
+#include "CommandPalette.h"
 #include "CompareWindow.h"
 #include "TextUtils.h"
 #include <propkey.h>
@@ -90,8 +91,14 @@ static const double GAMMA_FACTOR = 1.02; // multiplicator for gamma value
 static const double CONTRAST_INC = 0.03; // increment for contrast value
 static const double SHARPEN_INC = 0.05; // increment for sharpen value
 static const double LDC_INC = 0.1; // increment for LDC (lighten shadows and darken highlights)
-static const int NUM_THREADS = 1; // number of readahead threads to use
-static const int READ_AHEAD_BUFFERS = 2; // number of readahead buffers to use (NUM_THREADS+1 is a good choice)
+static const int READ_AHEAD_BUFFERS = 6; // number of readahead buffers to keep (current + forward + backward neighbors)
+
+static int ComputeDecodeThreadCount() {
+	SYSTEM_INFO si{ 0 };
+	::GetSystemInfo(&si);
+	int nCores = (int)si.dwNumberOfProcessors;
+	return max(2, min(4, nCores / 2));
+}
 static const int ZOOM_TIMEOUT = 200; // refinement done after this many milliseconds
 static const int ZOOM_TEXT_TIMEOUT = 1000; // zoom label disappears after this many milliseconds
 
@@ -311,6 +318,7 @@ CMainDlg::CMainDlg(bool bForceFullScreen) {
 	m_bMouseOn = false;
 	m_bKeepParametersBeforeAnimation = false;
 	m_bIsAnimationPlaying = false;
+	m_dAnimationSpeed = 1.0;
 	m_nLastAnimationOffset = 0;
 	m_nExpectedNextAnimationTickCount = 0;
 	m_bUseLosslessWEBP = false;
@@ -484,7 +492,7 @@ LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 	CProcessingThreadPool::This().CreateThreadPoolThreads();
 
 	// create JPEG provider and request first image - do no processing yet if not in fullscreen mode (as we do not know the size yet)
-	m_pJPEGProvider = new CJPEGProvider(m_hWnd, NUM_THREADS, READ_AHEAD_BUFFERS);	
+	m_pJPEGProvider = new CJPEGProvider(m_hWnd, ComputeDecodeThreadCount(), READ_AHEAD_BUFFERS);	
 	m_pCurrentImage = m_pJPEGProvider->RequestImage(m_pFileList, CJPEGProvider::FORWARD,
 		m_pFileList->Current(), 0, CreateProcessParams(!m_bFullScreenMode), m_bOutOfMemoryLastImage, m_bExceptionErrorLastImage);
 	StartupTrace::Mark("image requested");
@@ -993,9 +1001,13 @@ LRESULT CMainDlg::OnLButtonDown(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam,
 				PushUndo(false);
 				m_pAnnotations->AddText(fX, fY, m_dRealizedZoom, sText);
 			}
+		} else if (m_pAnnotations->GetTool() == CAnnotations::TOOL_STEP) {
+			::ReleaseCapture();
+			PushUndo(false);
+			m_pAnnotations->AddStep(fX, fY, m_dRealizedZoom);
 		} else {
-			// pixelation changes the pixels, the undo step needs a copy of them
-			PushUndo(m_pAnnotations->GetTool() == CAnnotations::TOOL_PIXELATE);
+			// pixelation and blur change the pixels, the undo step needs a copy of them
+			PushUndo(m_pAnnotations->GetTool() == CAnnotations::TOOL_PIXELATE || m_pAnnotations->GetTool() == CAnnotations::TOOL_BLUR);
 			m_pAnnotations->BeginShape(fX, fY, m_dRealizedZoom);
 		}
 		Invalidate(FALSE);
@@ -1068,12 +1080,19 @@ LRESULT CMainDlg::OnLButtonUp(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, B
 		m_pChrome->Paint();
 	} else if (m_pAnnotations->IsDrawing()) {
 		m_pAnnotations->EndShape();
-		CRect pixelateRect;
-		if (m_pAnnotations->TakeLastPixelate(pixelateRect) && m_pCurrentImage != NULL) {
+		CRect effectRect;
+		if (m_pAnnotations->TakeLastPixelate(effectRect) && m_pCurrentImage != NULL) {
 			void* pPixels = m_pCurrentImage->GetOriginalPixelsForWriting();
 			if (pPixels != NULL) {
 				int nWidth = m_pCurrentImage->OrigWidth(), nHeight = m_pCurrentImage->OrigHeight();
-				CAnnotations::Pixelate((DWORD*)pPixels, nWidth, nHeight, nWidth, pixelateRect, CAnnotations::GetPixelateBlockSize(nWidth, nHeight));
+				CAnnotations::Pixelate((DWORD*)pPixels, nWidth, nHeight, nWidth, effectRect, CAnnotations::GetPixelateBlockSize(nWidth, nHeight));
+			}
+			m_pImageProcPanelCtl->ShowHideSaveDBButtons();
+		} else if (m_pAnnotations->TakeLastBlur(effectRect) && m_pCurrentImage != NULL) {
+			void* pPixels = m_pCurrentImage->GetOriginalPixelsForWriting();
+			if (pPixels != NULL) {
+				int nWidth = m_pCurrentImage->OrigWidth(), nHeight = m_pCurrentImage->OrigHeight();
+				CAnnotations::Blur((DWORD*)pPixels, nWidth, nHeight, nWidth, effectRect, CAnnotations::GetPixelateBlockSize(nWidth, nHeight));
 			}
 			m_pImageProcPanelCtl->ShowHideSaveDBButtons();
 		}
@@ -1371,7 +1390,8 @@ LRESULT CMainDlg::OnMouseMove(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, B
 	if (m_pAnnotations->IsDrawing()) {
 		float fX = (float)m_nMouseX, fY = (float)m_nMouseY;
 		ScreenToImage(fX, fY);
-		m_pAnnotations->ContinueShape(fX, fY);
+		bool bShift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+		m_pAnnotations->ContinueShape(fX, fY, bShift);
 		::SetCursor(::LoadCursor(NULL, IDC_CROSS));
 		Invalidate(FALSE);
 		return 0;
@@ -3301,13 +3321,60 @@ void CMainDlg::ExecuteCommandInternal(int nCommand) {
 			}
 			break;
 		case IDM_SCREENSHOT:
-			ScreenCapture::Start(ScreenCapture::MODE_CAPTURE);
+			ScreenCapture::Start(ScreenCapture::MODE_CAPTURE, 0);
+			break;
+		case IDM_SCREENSHOT_DELAY_3:
+			ScreenCapture::Start(ScreenCapture::MODE_CAPTURE, 3);
+			break;
+		case IDM_SCREENSHOT_DELAY_5:
+			ScreenCapture::Start(ScreenCapture::MODE_CAPTURE, 5);
 			break;
 		case IDM_SCREENSHOT_TEXT:
-			ScreenCapture::Start(ScreenCapture::MODE_TEXT);
+			ScreenCapture::Start(ScreenCapture::MODE_TEXT, 0);
 			break;
 		case IDM_SCREENSHOT_TRAY:
 			ScreenCapture::StartTray();
+			break;
+		case IDM_COMMAND_PALETTE: {
+			MouseOn();
+			int nCmd = CommandPalette::Show(m_hWnd, m_pKeyMap);
+			if (nCmd > 0 && nCmd != IDM_COMMAND_PALETTE) {
+				ExecuteCommand(nCmd);
+			}
+			break;
+		}
+		case IDM_ANIM_PLAY_PAUSE:
+			if (m_pCurrentImage != NULL && m_pCurrentImage->IsAnimation()) {
+				if (m_bIsAnimationPlaying) StopAnimation();
+				else StartAnimation();
+				m_pChrome->Paint();
+			}
+			break;
+		case IDM_ANIM_PREV_FRAME:
+			if (m_pCurrentImage != NULL && m_pCurrentImage->IsAnimation() && m_pCurrentImage->NumberOfFrames() > 1) {
+				StopAnimation();
+				GotoImage(POS_StepPrevFrame, KEEP_PARAMETERS);
+				m_pChrome->Paint();
+			}
+			break;
+		case IDM_ANIM_NEXT_FRAME:
+			if (m_pCurrentImage != NULL && m_pCurrentImage->IsAnimation() && m_pCurrentImage->NumberOfFrames() > 1) {
+				StopAnimation();
+				GotoImage(POS_StepNextFrame, KEEP_PARAMETERS);
+				m_pChrome->Paint();
+			}
+			break;
+		case IDM_ANIM_SPEED:
+			if (m_pCurrentImage != NULL && m_pCurrentImage->IsAnimation()) {
+				if (m_dAnimationSpeed < 0.75) m_dAnimationSpeed = 1.0;
+				else if (m_dAnimationSpeed < 1.5) m_dAnimationSpeed = 2.0;
+				else m_dAnimationSpeed = 0.5;
+				if (m_bIsAnimationPlaying) AdjustAnimationFrameTime();
+				m_pChrome->Paint();
+			}
+			break;
+		case IDM_ANIM_SAVE_FRAME:
+			SaveCurrentAnimationFrame();
 			break;
 		case IDM_FIND_SIMILAR:
 			if (m_pFileList != NULL && m_pFileList->Size() > 1) {
@@ -3849,6 +3916,18 @@ void CMainDlg::GotoImage(EImagePosition ePos, int nFlags) {
 					bNoWrapAroundEdgeFrame = false; // the "next" operation didn't request going to the next image (next frame index is not current one)
 				break;
 			}
+		case POS_StepNextFrame:
+			if (m_pCurrentImage != NULL && m_pCurrentImage->NumberOfFrames() > 1) {
+				nFrameIndex = (m_pCurrentImage->FrameIndex() + 1) % m_pCurrentImage->NumberOfFrames();
+				bNoWrapAroundEdgeFrame = false;
+			}
+			break;
+		case POS_StepPrevFrame:
+			if (m_pCurrentImage != NULL && m_pCurrentImage->NumberOfFrames() > 1) {
+				nFrameIndex = (m_pCurrentImage->FrameIndex() + m_pCurrentImage->NumberOfFrames() - 1) % m_pCurrentImage->NumberOfFrames();
+				bNoWrapAroundEdgeFrame = false;
+			}
+			break;
 		case POS_NextSlideShow:
 			m_pFileList = m_pFileList->Next();
 			break;
@@ -3892,7 +3971,7 @@ void CMainDlg::GotoImage(EImagePosition ePos, int nFlags) {
 		}
 	}
 
-	if (ePos != POS_Current && ePos != POS_NextAnimation && ePos != POS_Clipboard && ePos != POS_AwayFromCurrent) {
+	if (ePos != POS_Current && ePos != POS_NextAnimation && ePos != POS_StepNextFrame && ePos != POS_StepPrevFrame && ePos != POS_Clipboard && ePos != POS_AwayFromCurrent) {
 		MouseOff();
 	}
 
@@ -3936,13 +4015,14 @@ void CMainDlg::GotoImage(EImagePosition ePos, int nFlags) {
 	bool bSynchronize = (nFlags & KEEP_PARAMETERS) == 0;
 	AfterNewImageLoaded(bSynchronize, false, minimalDisplayTime > 0);
 
-	// if it is an animation (currently only animated GIF) start movie automatically
+	// if it is an animation (GIF, APNG, WebP) start playback automatically unless stepping manually
 	if (m_pCurrentImage != NULL && m_pCurrentImage->IsAnimation()) {
 		if (m_bIsAnimationPlaying) {
 			AdjustAnimationFrameTime();
-		} else {
+		} else if (ePos != POS_StepNextFrame && ePos != POS_StepPrevFrame) {
 			StartAnimation();
 		}
+		if (m_pChrome != NULL) m_pChrome->Paint();
 	}
 
 	// Sleep if a minimal display time is defined
@@ -3956,6 +4036,19 @@ void CMainDlg::GotoImage(EImagePosition ePos, int nFlags) {
 	// Do that now when using a minimal display time, as it has been skipped in AfterNewImageLoaded() to avoid wrong display during the ::Sleep()
 	if (minimalDisplayTime > 0 && bSynchronize && !m_bIsAnimationPlaying) {
 		AdjustWindowToImage(false);
+	}
+
+	// If a huge photo does not yet have a matching pre-rendered DIB (e.g. rapid skipping or window size changed),
+	// show a fast preview first and refine to high quality on the next frame so navigation stays instant.
+	if (m_pCurrentImage != NULL && m_bHQResampling && !m_pCurrentImage->IsAnimation() &&
+		!m_clientRect.IsRectEmpty() && !IsImageExactlyFittingWindow() &&
+		(__int64)m_pCurrentImage->OrigWidth() * m_pCurrentImage->OrigHeight() > 4 * (__int64)m_clientRect.Width() * m_clientRect.Height()) {
+		CSize expectedSize = Helpers::GetVirtualImageSize(m_pCurrentImage->OrigSize(), m_clientRect.Size(),
+			IsAdjustWindowToImage() ? Helpers::ZM_FitToScreenNoZoom : (m_isUserFitToScreen ? m_autoZoomFitToScreen : GetAutoZoomMode()), m_dZoom);
+		CSize expectedClip(min(m_clientRect.Width(), expectedSize.cx), min(m_clientRect.Height(), expectedSize.cy));
+		if (m_pCurrentImage->DIBWidth() != expectedClip.cx || m_pCurrentImage->DIBHeight() != expectedClip.cy) {
+			StartLowQTimer(1);
+		}
 	}
 
 	if (((nFlags & NO_UPDATE_WINDOW) == 0) && !(ePos == POS_NextSlideShow && UseSlideShowTransitionEffect())) {
@@ -4541,6 +4634,11 @@ void CMainDlg::AdjustWindowToImage(bool bAfterStartup) {
 		if (bAfterStartup && CSettingsProvider::This().ExplicitWindowRect()) {
 			windowRect = CRect(defaultRect.TopLeft(), windowRect.Size());
 		}
+		CRect currentRect;
+		this->GetWindowRect(&currentRect);
+		if (!bAfterStartup && currentRect == windowRect) {
+			return;
+		}
 		m_bResizeForNewImage = true;
 		this->Invalidate(FALSE);
 		this->SetWindowPos(HWND_TOP, windowRect.left, windowRect.top, windowRect.Width(), windowRect.Height(), SWP_NOZORDER | SWP_NOCOPYBITS);
@@ -4938,6 +5036,7 @@ HMENU CMainDlg::CreateMenuBarMenu(int nIndex) {
 				AppendMenuString(m_pKeyMap, hMenu, IDM_REMOVE_BACKGROUND, _T("Remove background"), false, m_pCurrentImage != NULL);
 				break;
 			case MBAR_SHORTCUTS:
+				AppendMenuString(m_pKeyMap, hMenu, IDM_COMMAND_PALETTE, _T("Command palette..."), false, true);
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SHOW_SHORTCUTS, _T("Keyboard shortcuts..."), false, true);
 				break;
 			case MBAR_CONVERT_FOLDER:
@@ -4962,6 +5061,8 @@ HMENU CMainDlg::CreateMenuBarMenu(int nIndex) {
 				break;
 			case MBAR_SCREENSHOT:
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT, _T("Take screenshot"), false, true);
+				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT_DELAY_3, _T("Take screenshot (3 s delay)"), false, true);
+				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT_DELAY_5, _T("Take screenshot (5 s delay)"), false, true);
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT_TEXT, _T("Copy text from screen"), false, true);
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT_TRAY, _T("Screenshot tool in the notification area"), false, true);
 				break;
@@ -5371,21 +5472,22 @@ void CMainDlg::StartAnimation() {
 	m_bLDC = false;
 	m_bLandscapeMode = false;
 	m_bIsAnimationPlaying = true;
-	int nNewFrameTime = max(10, m_pCurrentImage->FrameTimeMs());
-	::SetTimer(this->m_hWnd, ANIMATION_TIMER_EVENT_ID, nNewFrameTime, NULL);
+	int nScaledDelay = max(10, (int)(m_pCurrentImage->FrameTimeMs() / max(0.25, m_dAnimationSpeed)));
+	::SetTimer(this->m_hWnd, ANIMATION_TIMER_EVENT_ID, nScaledDelay, NULL);
 	m_pNavPanelCtl->EndNavPanelAnimation();
 	m_nLastSlideShowImageTickCount = ::GetTickCount();
 	m_nLastAnimationOffset = 0;
-	m_nExpectedNextAnimationTickCount = ::GetTickCount() + nNewFrameTime;
+	m_nExpectedNextAnimationTickCount = ::GetTickCount() + nScaledDelay;
 }
 
 void CMainDlg::AdjustAnimationFrameTime() {
 	// restart timer with new frame time
 	::KillTimer(this->m_hWnd, ANIMATION_TIMER_EVENT_ID);
+	int nTargetMs = max(10, (int)(m_pCurrentImage->FrameTimeMs() / max(0.25, m_dAnimationSpeed)));
 	m_nLastAnimationOffset += ::GetTickCount() - m_nExpectedNextAnimationTickCount;
-	m_nLastAnimationOffset = min(m_nLastAnimationOffset, max(100, m_pCurrentImage->FrameTimeMs())); // prevent offset from getting too big
-	int nNewFrameTime = max(10, m_pCurrentImage->FrameTimeMs() - max(0, m_nLastAnimationOffset));
-	m_nExpectedNextAnimationTickCount = ::GetTickCount() + max(10, m_pCurrentImage->FrameTimeMs());
+	m_nLastAnimationOffset = min(m_nLastAnimationOffset, max(100, nTargetMs)); // prevent offset from getting too big
+	int nNewFrameTime = max(10, nTargetMs - max(0, m_nLastAnimationOffset));
+	m_nExpectedNextAnimationTickCount = ::GetTickCount() + nTargetMs;
 	::SetTimer(this->m_hWnd, ANIMATION_TIMER_EVENT_ID, nNewFrameTime, NULL);
 }
 
@@ -5407,6 +5509,29 @@ void CMainDlg::StopAnimation() {
 	}
 	::KillTimer(this->m_hWnd, ANIMATION_TIMER_EVENT_ID);
 	m_bIsAnimationPlaying = false;
+}
+
+void CMainDlg::SaveCurrentAnimationFrame() {
+	if (m_pCurrentImage == NULL || !m_pCurrentImage->IsAnimation()) return;
+	bool bWasPlaying = m_bIsAnimationPlaying;
+	StopAnimation();
+	MouseOn();
+	LPCTSTR sCurrent = (m_pFileList != NULL) ? m_pFileList->Current() : NULL;
+	CString sBase = (sCurrent != NULL && !m_pCurrentImage->IsClipboardImage()) ? CString(sCurrent) : CString(_T("frame"));
+	int nDot = sBase.ReverseFind(_T('.'));
+	if (nDot > sBase.ReverseFind(_T('\\'))) sBase = sBase.Left(nDot);
+	CString sProposal;
+	sProposal.Format(_T("%s_frame%d.png"), (LPCTSTR)sBase, m_pCurrentImage->FrameIndex() + 1);
+	CString sFileName;
+	int nFilterIndex = 1;
+	if (HelpersGUI::ShowFileDialog(m_hWnd, true, _T("PNG (*.png)|*.png|"), _T("png"), sProposal, NULL, nFilterIndex, sFileName)) {
+		CImageProcessingParams neutralParams(0.0, 1.0, 1.0, 0.0, 0.0, 0.5, 0.5, 0.25, 0.5, 0.0, 0.0, 0.0);
+		bool bOK = CSaveImage::SaveImageAs(sFileName, IF_PNG, m_pCurrentImage, neutralParams, PFLAG_HighQualityResampling, m_pCurrentImage->OrigSize(), false, false);
+		m_pChrome->ShowMessage(CNLS::GetString(bOK ? _T("The frame was saved.") : _T("Error writing file to disk!")));
+		if (bOK && m_pFileList != NULL) m_pFileList->Reload();
+	}
+	if (bWasPlaying) StartAnimation();
+	m_pChrome->Paint();
 }
 
 void CMainDlg::ToggleAlwaysOnTop() {
@@ -6816,7 +6941,7 @@ void CMainDlg::ShowFolderGridMenu(POINT screenPoint) {
 	std::vector<CString> selection = m_pFolderGrid->GetSelection();
 	bool bAny = !selection.empty();
 	enum { CMD_OPEN = 1, CMD_COMPARE, CMD_TAGS_ADD, CMD_TAGS_REMOVE, CMD_COPY_FILES, CMD_COPY_TO, CMD_MOVE_TO, CMD_RENAME,
-		CMD_RECYCLE, CMD_SELECT_ALL, CMD_CLOSE, CMD_STARS_0 = 100, CMD_CONVERT_0 = 1000 };
+		CMD_COMBINE_PDF, CMD_RECYCLE, CMD_SELECT_ALL, CMD_CLOSE, CMD_STARS_0 = 100, CMD_CONVERT_0 = 1000 };
 	auto Text = [&](LPCTSTR sEnglish, LPCTSTR sKey) {
 		CString sText = CNLS::GetString(sEnglish);
 		if (sKey != NULL) sText += CString(_T("\t")) + sKey;
@@ -6846,6 +6971,7 @@ void CMainDlg::ShowFolderGridMenu(POINT screenPoint) {
 	::AppendMenu(hMenu, MF_STRING | (bAny ? 0 : MF_GRAYED), CMD_MOVE_TO, CNLS::GetString(_T("Move to folder...")));
 	::AppendMenu(hMenu, MF_STRING | (bAny ? 0 : MF_GRAYED), CMD_RENAME, Text(_T("Rename..."), _T("F2")));
 	::AppendMenu(hMenu, MF_POPUP | MF_STRING | (bAny ? 0 : MF_GRAYED), (UINT_PTR)Converter::CreatePresetMenu(CMD_CONVERT_0), CNLS::GetString(_T("Convert to")));
+	::AppendMenu(hMenu, MF_STRING | (bAny ? 0 : MF_GRAYED), CMD_COMBINE_PDF, CNLS::GetString(_T("Combine into PDF...")));
 	::AppendMenu(hMenu, MF_STRING | (bAny ? 0 : MF_GRAYED), CMD_RECYCLE, Text(_T("Move to recycle bin"), _T("Del")));
 	::AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
 	::AppendMenu(hMenu, MF_STRING, CMD_SELECT_ALL, Text(_T("Select all"), _T("Ctrl+A")));
@@ -6872,6 +6998,7 @@ void CMainDlg::ShowFolderGridMenu(POINT screenPoint) {
 			case CMD_COPY_TO: BatchCopyOrMove(selection, false); break;
 			case CMD_MOVE_TO: BatchCopyOrMove(selection, true); break;
 			case CMD_RENAME: BatchRename(selection); break;
+			case CMD_COMBINE_PDF: BatchCombinePdf(selection); break;
 			case CMD_RECYCLE: BatchRecycle(selection); break;
 			case CMD_SELECT_ALL: m_pFolderGrid->SelectAll(); break;
 			case CMD_CLOSE: ShowFolderGrid(false); break;
@@ -7103,6 +7230,28 @@ void CMainDlg::BatchConvert(const std::vector<CString>& files, int nPresetIndex)
 		}
 	}
 	m_pChrome->ShowMessage(CNLS::GetString(_T("Converting...")));
+}
+
+void CMainDlg::BatchCombinePdf(const std::vector<CString>& files) {
+	if (files.empty()) return;
+	MouseOn();
+	CString sFolder = files[0].Left(max(0, files[0].ReverseFind(_T('\\'))));
+	CString sProposal = sFolder.IsEmpty() ? CString(_T("combined.pdf")) : sFolder + _T("\\combined.pdf");
+	CString sTarget;
+	int nFilterIndex = 1;
+	if (!HelpersGUI::ShowFileDialog(m_hWnd, true, _T("PDF (*.pdf)|*.pdf|"), _T("pdf"), sProposal, NULL, nFilterIndex, sTarget)) {
+		return;
+	}
+	HCURSOR hOldCursor = ::SetCursor(::LoadCursor(NULL, IDC_WAIT));
+	int nPages = CSaveImage::SaveImagesAsPDF(sTarget, files);
+	::SetCursor(hOldCursor);
+	if (nPages > 0) {
+		CString sMessage;
+		sMessage.Format(CNLS::GetString(_T("Combined %d images into PDF.")), nPages);
+		m_pChrome->ShowMessage(sMessage);
+	} else {
+		m_pChrome->ShowMessage(CNLS::GetString(_T("Error writing file to disk!")));
+	}
 }
 
 void CMainDlg::SearchPhotos() {

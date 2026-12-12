@@ -17,6 +17,8 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.AI.MachineLearning.h>
+#define COREUTILS_NO_ATL
+#include "CoreUtils.h"
 #include "BackgroundRemoval.h"
 
 #pragma comment(lib, "windowsapp")
@@ -201,7 +203,9 @@ namespace BackgroundRemoval {
 		std::atomic<bool> bFinished{ false };
 		HRESULT hrDownload = E_FAIL;
 		std::thread worker([&]() {
+			HRESULT hrCom = ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 			hrDownload = ::URLDownloadToFileW(NULL, MODEL_URL, sTemp.c_str(), 0, &callback);
+			if (SUCCEEDED(hrCom)) ::CoUninitialize();
 			bFinished = true;
 		});
 		while (!bFinished) {
@@ -228,11 +232,14 @@ namespace BackgroundRemoval {
 			::DeleteFileW(sTemp.c_str());
 			return false;
 		}
-		::DeleteFileW(sPath.c_str());
-		return ::MoveFileW(sTemp.c_str(), sPath.c_str()) != FALSE;
+		return ::MoveFileExW(sTemp.c_str(), sPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
 	}
 
 	bool ComputeMask(const void* pPixels, int nWidth, int nHeight, int nChannels, std::vector<unsigned char>& mask, std::wstring& sError) {
+		if (!CoreUtils::ValidateImageBuffer(pPixels, nWidth, nHeight, nChannels)) {
+			sError = L"Invalid image buffer.";
+			return false;
+		}
 		bool bSuccess = false;
 		std::thread worker([&]() {
 			try {

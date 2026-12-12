@@ -3,6 +3,7 @@
 #include <vector>
 #include <set>
 #include <memory>
+#include <thread>
 
 // Grid of the thumbnails of the current folder (or list), drawn over the image area like the start screen.
 // Several images can be selected (click, Ctrl+click, Shift+click, Ctrl+A, Shift+arrow keys); the main window runs the
@@ -63,6 +64,7 @@ private:
 	std::vector<CRect> m_itemRects;
 	std::vector<CHeader> m_headers;
 	std::shared_ptr<CThumbnails> m_pThumbnails;
+	std::vector<std::thread> m_workers;
 
 	int S(int n) const { return ::MulDiv(n, m_nDpi, 96); }
 	void Layout(int nWidth);

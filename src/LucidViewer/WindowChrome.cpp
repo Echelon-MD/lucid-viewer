@@ -25,15 +25,15 @@
 // Sizes in pixels at 96 DPI
 static const int MENUBAR_HEIGHT = 28; // first row: menu titles
 static const int TOOLBAR_HEIGHT = 36; // second row: buttons
-static const int STATUSBAR_HEIGHT = 24;
+static const int STATUSBAR_HEIGHT = 26;
 static const int ITEM_MARGIN = 4; // vertical margin of toolbar items
 static const int BUTTON_WIDTH = 34;
 static const int MENU_TITLE_PADDING = 10;
 static const int SEPARATOR_WIDTH = 11;
 static const int SIDE_PADDING = 14;
-static const int SIDE_HEADER_HEIGHT = 38;
-static const int SIDE_COLLAPSED_WIDTH = 32;
-static const int SIDE_BUTTON_HEIGHT = 26;
+static const int SIDE_HEADER_HEIGHT = 40;
+static const int SIDE_COLLAPSED_WIDTH = 34;
+static const int SIDE_BUTTON_HEIGHT = 28;
 static const int HISTOGRAM_HEIGHT = 96;
 static const int STATUS_MESSAGE_TIMEOUT = 6000; // ms
 static const int TOOLTIP_DELAY = 450; // ms
@@ -146,12 +146,19 @@ static CString FormatFileSize(__int64 nBytes) {
 	return s;
 }
 
-static void FillRoundRect(CDC& dc, const CRect& rect, COLORREF color, int nRadius) {
+static void FillRoundRect(CDC& dc, const CRect& rect, COLORREF color, int nRadius, COLORREF borderColor = CLR_INVALID) {
 	CBrush brush;
 	brush.CreateSolidBrush(color);
 	HBRUSH hOldBrush = dc.SelectBrush(brush);
-	HPEN hOldPen = dc.SelectPen((HPEN)::GetStockObject(NULL_PEN));
-	dc.RoundRect(rect.left, rect.top, rect.right + 1, rect.bottom + 1, nRadius, nRadius);
+	CPen pen;
+	HPEN hOldPen;
+	if (borderColor != CLR_INVALID) {
+		pen.CreatePen(PS_SOLID, max(1, HelpersGUI::ScaleToScreen(1)), borderColor);
+		hOldPen = dc.SelectPen(pen);
+	} else {
+		hOldPen = dc.SelectPen((HPEN)::GetStockObject(NULL_PEN));
+	}
+	dc.RoundRect(rect.left, rect.top, rect.right + (borderColor == CLR_INVALID ? 1 : 0), rect.bottom + (borderColor == CLR_INVALID ? 1 : 0), nRadius, nRadius);
 	dc.SelectPen(hOldPen);
 	dc.SelectBrush(hOldBrush);
 }
@@ -267,7 +274,8 @@ CWindowChrome::CWindowChrome(CMainDlg* pMainDlg) {
 	m_bSideCollapsed = sp.SidePanelCollapsed();
 	m_eSideTab = (ESideTab)sp.SidePanelTab(); // the tab shown last time
 	m_bInfoMetadata = false;
-	m_nHoverItem = m_nPressedItem = m_nHoverSide = -1;
+	m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverAnim = m_nHoverFilmstrip = -1;
+	m_nCachedFileSize = -1;
 	m_bTrackingMouse = false;
 	m_nSideScroll = 0;
 	m_nSideContentHeight = 0;
@@ -328,6 +336,7 @@ CWindowChrome::CWindowChrome(CMainDlg* pMainDlg) {
 		{ 0, _T(""), 0, NULL, false, false },
 		{ 0xE74D, _T("Del"), IDM_MOVE_TO_RECYCLE_BIN_CONFIRM, _T("Move to recycle bin"), false, true },
 		{ 0, _T(""), 0, NULL, false, false },
+		{ 0xE721, _T("Cmd"), IDM_COMMAND_PALETTE, _T("Command palette..."), false, false },
 		{ 0xE946, _T("Info"), IDM_TOGGLE_SIDEPANEL, _T("Information panel"), false, false },
 		{ 0xE740, _T("Full"), IDM_FULL_SCREEN_MODE, _T("Full screen mode"), false, false },
 	};
@@ -431,13 +440,13 @@ void CWindowChrome::SetSidePanelCollapsed(bool bCollapsed) {
 
 void CWindowChrome::ApplyTheme(bool bChanged) {
 	if (CSettingsProvider::This().ChromeDarkTheme()) {
-		CColors dark = { RGB(32, 32, 32), RGB(26, 26, 26), RGB(58, 58, 58), RGB(232, 232, 232), RGB(150, 150, 150),
-			RGB(62, 62, 62), RGB(82, 82, 82), RGB(42, 66, 96), RGB(96, 165, 250) };
+		CColors dark = { RGB(28, 28, 30), RGB(22, 22, 24), RGB(38, 38, 43), RGB(48, 48, 54), RGB(236, 236, 240), RGB(152, 152, 162),
+			RGB(54, 54, 62), RGB(68, 68, 78), RGB(34, 64, 102), RGB(76, 163, 255) };
 		m_colors = dark;
 		ApplyDarkMode(m_pMainDlg->GetHWND(), true);
 	} else {
-		CColors light = { RGB(243, 243, 243), RGB(250, 250, 250), RGB(218, 218, 218), RGB(25, 25, 25), RGB(100, 100, 100),
-			RGB(225, 225, 225), RGB(205, 205, 205), RGB(204, 228, 247), RGB(0, 103, 192) };
+		CColors light = { RGB(246, 246, 248), RGB(252, 252, 253), RGB(236, 238, 242), RGB(216, 218, 224), RGB(24, 24, 28), RGB(98, 102, 112),
+			RGB(224, 227, 234), RGB(206, 210, 220), RGB(206, 228, 250), RGB(0, 103, 192) };
 		m_colors = light;
 		if (bChanged) ApplyDarkMode(m_pMainDlg->GetHWND(), false);
 	}
@@ -484,7 +493,7 @@ CSize CWindowChrome::GetExtraSize() {
 void CWindowChrome::SyncBorderSize() {
 	Helpers::SetAdditionalBorderSize(IsEnabled() ? GetExtraSize() : CSize(0, 0));
 	// the mouse leaves the toolbar without notification when the window mode changes
-	m_nHoverItem = m_nPressedItem = m_nHoverSide = -1;
+	m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverAnim = m_nHoverFilmstrip = -1;
 	m_bTrackingMouse = false;
 	HideTooltip();
 }
@@ -559,7 +568,7 @@ LRESULT CWindowChrome::HitTest(CPoint ptScreen) {
 		return (FindItem(pt) >= 0) ? HT_CHROME : HTCAPTION; // empty toolbar area moves the window
 	}
 	if (m_statusBarRect.PtInRect(pt)) {
-		return (IsInFileDragArea(pt) || GetFilmstripRect().PtInRect(pt)) ? HT_CHROME : HTCAPTION;
+		return (IsInFileDragArea(pt) || GetFilmstripRect().PtInRect(pt) || FindAnimButton(pt) >= 0) ? HT_CHROME : HTCAPTION;
 	}
 	if (m_sidePanelRect.PtInRect(pt)) {
 		return HT_CHROME;
@@ -582,6 +591,8 @@ void CWindowChrome::OnNCMouseMove(CPoint ptScreen) {
 		nItem = -1;
 	}
 	int nSide = (nItem < 0 && m_sidePanelRect.PtInRect(pt)) ? FindSideHit(pt) : -1;
+	int nAnim = (nItem < 0 && nSide < 0 && m_statusBarRect.PtInRect(pt)) ? FindAnimButton(pt) : -1;
+	int nFilmstrip = (nItem < 0 && nSide < 0 && nAnim < 0 && GetFilmstripRect().PtInRect(pt)) ? FindFilmstripHit(pt) : -1;
 	bool bFileDrag = IsInFileDragArea(pt);
 	if (bFileDrag != m_bHoverFileDrag) {
 		m_bHoverFileDrag = bFileDrag;
@@ -592,13 +603,19 @@ void CWindowChrome::OnNCMouseMove(CPoint ptScreen) {
 			HideTooltip();
 		}
 	}
-	if (nItem != m_nHoverItem || nSide != m_nHoverSide) {
+	if (nItem != m_nHoverItem || nSide != m_nHoverSide || nAnim != m_nHoverAnim || nFilmstrip != m_nHoverFilmstrip) {
 		m_nHoverItem = nItem;
 		m_nHoverSide = nSide;
+		m_nHoverAnim = nAnim;
+		m_nHoverFilmstrip = nFilmstrip;
 		if (nItem >= 0 && m_items[nItem].Tooltip != NULL) {
 			ScheduleTooltip(GetTooltipText(m_items[nItem].Tooltip, m_items[nItem].Type == IT_Button ? m_items[nItem].Command : 0), m_items[nItem].Rect);
 		} else if (nSide >= 0 && m_sideHits[nSide].Tooltip != NULL) {
 			ScheduleTooltip(CNLS::GetString(m_sideHits[nSide].Tooltip), m_sideHits[nSide].Rect);
+		} else if (nAnim >= 0 && m_animButtons[nAnim].Tooltip != NULL) {
+			CRect tipAnchor = m_animButtons[nAnim].Rect;
+			tipAnchor.OffsetRect(0, -S(30));
+			ScheduleTooltip(CNLS::GetString(m_animButtons[nAnim].Tooltip), tipAnchor);
 		} else {
 			HideTooltip();
 		}
@@ -616,8 +633,8 @@ void CWindowChrome::OnNCMouseLeave() {
 	m_bTrackingMouse = false;
 	m_bHoverFileDrag = false;
 	HideTooltip();
-	if (m_nHoverItem >= 0 || m_nPressedItem >= 0 || m_nHoverSide >= 0) {
-		m_nHoverItem = m_nPressedItem = m_nHoverSide = -1;
+	if (m_nHoverItem >= 0 || m_nPressedItem >= 0 || m_nHoverSide >= 0 || m_nHoverAnim >= 0 || m_nHoverFilmstrip != -1) {
+		m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverAnim = m_nHoverFilmstrip = -1;
 		Paint();
 	}
 }
@@ -652,6 +669,13 @@ void CWindowChrome::OnNCLButtonDown(CPoint ptScreen, bool bDoubleClick) {
 		m_bHoverFileDrag = false;
 		Share::DragFile(m_pMainDlg->GetHWND(), m_pMainDlg->GetFileList()->Current());
 		return;
+	}
+	for (const auto& animBtn : m_animButtons) {
+		if (animBtn.Rect.PtInRect(pt)) {
+			m_pMainDlg->ExecuteCommand(animBtn.Command);
+			Paint();
+			return;
+		}
 	}
 	int nItem = FindItem(pt);
 	if (nItem < 0 || !IsItemEnabled(m_items[nItem])) {
@@ -958,6 +982,24 @@ int CWindowChrome::FindSideHit(CPoint ptWindow) {
 	return -1;
 }
 
+int CWindowChrome::FindAnimButton(CPoint ptWindow) {
+	for (int i = 0; i < (int)m_animButtons.size(); i++) {
+		if (m_animButtons[i].Rect.PtInRect(ptWindow)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+int CWindowChrome::FindFilmstripHit(CPoint ptWindow) {
+	if (m_filmstripPrevRect.PtInRect(ptWindow)) return -2;
+	if (m_filmstripNextRect.PtInRect(ptWindow)) return -3;
+	for (int i = 0; i < (int)m_filmstripCells.size(); i++) {
+		if (m_filmstripCells[i].first.PtInRect(ptWindow)) return i;
+	}
+	return -1;
+}
+
 void CWindowChrome::AddSideHit(ESideHitType eType, int nValue, const CRect& rectPanel, LPCTSTR sTooltip) {
 	CSideHit hit = { eType, nValue, rectPanel, sTooltip };
 	hit.Rect.OffsetRect(m_hitOrigin);
@@ -1177,16 +1219,19 @@ void CWindowChrome::PaintItem(CDC& dc, const CToolbarItem& item, int nIndex) {
 	}
 
 	bool bEnabled = IsItemEnabled(item);
+	bool bChecked = IsItemChecked(item);
 	COLORREF background = m_colors.Background;
+	COLORREF border = CLR_INVALID;
 	if (bEnabled && nIndex == m_nPressedItem) {
 		background = m_colors.Pressed;
 	} else if (bEnabled && nIndex == m_nHoverItem) {
 		background = m_colors.Hover;
-	} else if (IsItemChecked(item)) {
+	} else if (bChecked) {
 		background = m_colors.Checked;
+		border = m_colors.Accent;
 	}
 	if (background != m_colors.Background) {
-		FillRoundRect(dc, item.Rect, background, S(8));
+		FillRoundRect(dc, item.Rect, background, S(6), border);
 	}
 
 	dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.DimText);
@@ -1238,7 +1283,7 @@ CString CWindowChrome::GetStatusText() {
 	CJPEGImage* pImage = m_pMainDlg->GetCurrentImage();
 	CFileList* pFileList = m_pMainDlg->GetFileList();
 	CString sText;
-	const TCHAR* GAP = _T("     ");
+	const TCHAR* GAP = _T("   \x00B7   ");
 	if (pImage != NULL && pImage->IsClipboardImage()) {
 		sText = CNLS::GetString(_T("Clipboard image"));
 	} else if (pFileList != NULL && pFileList->Current() != NULL) {
@@ -1257,10 +1302,17 @@ CString CWindowChrome::GetStatusText() {
 	sPart.Format(_T("%d \x00D7 %d"), pImage->OrigWidth(), pImage->OrigHeight());
 	sText += GAP + sPart;
 	if (!pImage->IsClipboardImage() && pFileList != NULL && pFileList->Current() != NULL) {
-		WIN32_FILE_ATTRIBUTE_DATA fileData;
-		if (::GetFileAttributesEx(pFileList->Current(), GetFileExInfoStandard, &fileData)) {
-			__int64 nSize = ((__int64)fileData.nFileSizeHigh << 32) | fileData.nFileSizeLow;
-			sText += GAP + FormatFileSize(nSize);
+		LPCTSTR sCurrentFile = pFileList->Current();
+		if (m_sCachedSizeFile.CompareNoCase(sCurrentFile) != 0) {
+			m_sCachedSizeFile = sCurrentFile;
+			m_nCachedFileSize = -1;
+			WIN32_FILE_ATTRIBUTE_DATA fileData;
+			if (::GetFileAttributesEx(sCurrentFile, GetFileExInfoStandard, &fileData)) {
+				m_nCachedFileSize = ((__int64)fileData.nFileSizeHigh << 32) | fileData.nFileSizeLow;
+			}
+		}
+		if (m_nCachedFileSize >= 0) {
+			sText += GAP + FormatFileSize(m_nCachedFileSize);
 		}
 	}
 	double dZoom = m_pMainDlg->GetZoom();
@@ -1328,6 +1380,10 @@ void CWindowChrome::PaintFilmstrip(CDC& dc, const CRect& rect) {
 			CRect buttonRect = nSide == 0 ? CRect(rect.left + S(2), nButtonY, rect.left + S(2) + nButton, nButtonY + nButton)
 				: CRect(rect.right - S(2) - nButton, nButtonY, rect.right - S(2), nButtonY + nButton);
 			(nSide == 0 ? m_filmstripPrevRect : m_filmstripNextRect) = bEnabled ? buttonRect : CRect(0, 0, 0, 0);
+			bool bBtnHover = bEnabled && m_nHoverFilmstrip == (nSide == 0 ? -2 : -3);
+			if (bBtnHover) {
+				FillRoundRect(dc, buttonRect, m_colors.Hover, S(6));
+			}
 			dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.Border);
 			LPCTSTR sGlyph = m_bHasIconFont ? (nSide == 0 ? _T("\xE76B") : _T("\xE76C")) : (nSide == 0 ? _T("<") : _T(">"));
 			dc.DrawText(sGlyph, -1, &buttonRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1357,13 +1413,14 @@ void CWindowChrome::PaintFilmstrip(CDC& dc, const CRect& rect) {
 				dc.StretchBlt(cellRect.left + (nCell - nW) / 2, cellRect.top + (nCell - nH) / 2, nW, nH, memDC, 0, 0, bitmapInfo.bmWidth, abs(bitmapInfo.bmHeight), SRCCOPY);
 				memDC.SelectBitmap(hOld);
 			}
-			if (nIndex == nCurrent) {
-				// frame around the current image
-				int nFrame = max(2, S(2));
-				dc.FillSolidRect(cellRect.left - nFrame, cellRect.top - nFrame, cellRect.Width() + 2 * nFrame, nFrame, m_colors.Accent);
-				dc.FillSolidRect(cellRect.left - nFrame, cellRect.bottom, cellRect.Width() + 2 * nFrame, nFrame, m_colors.Accent);
-				dc.FillSolidRect(cellRect.left - nFrame, cellRect.top, nFrame, cellRect.Height(), m_colors.Accent);
-				dc.FillSolidRect(cellRect.right, cellRect.top, nFrame, cellRect.Height(), m_colors.Accent);
+			if (nIndex == nCurrent || m_nHoverFilmstrip == (int)m_filmstripCells.size() - 1) {
+				// frame around the current (or hovered) image
+				int nFrame = (nIndex == nCurrent) ? max(2, S(2)) : max(1, S(1));
+				COLORREF frameColor = (nIndex == nCurrent) ? m_colors.Accent : m_colors.DimText;
+				dc.FillSolidRect(cellRect.left - nFrame, cellRect.top - nFrame, cellRect.Width() + 2 * nFrame, nFrame, frameColor);
+				dc.FillSolidRect(cellRect.left - nFrame, cellRect.bottom, cellRect.Width() + 2 * nFrame, nFrame, frameColor);
+				dc.FillSolidRect(cellRect.left - nFrame, cellRect.top, nFrame, cellRect.Height(), frameColor);
+				dc.FillSolidRect(cellRect.right, cellRect.top, nFrame, cellRect.Height(), frameColor);
 			}
 			nX += nCell + nGap;
 		}
@@ -1406,6 +1463,49 @@ void CWindowChrome::PaintStatusBar(CDC& dc) {
 	HFONT hOldFont = dc.SelectFont(m_hFont);
 	int nPadding = S(10);
 	CRect textRect(barRect.left + nPadding, barRect.top, barRect.right - nPadding, barRect.bottom);
+	m_animButtons.clear();
+
+	// Animated image playback controls (GIF, APNG, WebP) on the right side of the status bar
+	CJPEGImage* pImg = m_pMainDlg->GetCurrentImage();
+	if (pImg != NULL && pImg->IsAnimation() && pImg->NumberOfFrames() > 1) {
+		CString sSpeed;
+		double dSpeed = m_pMainDlg->GetAnimationSpeed();
+		if (dSpeed < 0.75) sSpeed = _T("0.5x");
+		else if (dSpeed > 1.5) sSpeed = _T("2x");
+		else sSpeed = _T("1x");
+
+		CString sFrame;
+		sFrame.Format(_T("%d/%d"), pImg->FrameIndex() + 1, pImg->NumberOfFrames());
+
+		struct CAnimBtnDef { int Cmd; CString Label; int Width; LPCTSTR Tooltip; };
+		CAnimBtnDef btns[] = {
+			{ IDM_ANIM_PREV_FRAME, _T("\x23EE"), S(26), _T("Previous frame") },
+			{ IDM_ANIM_PLAY_PAUSE, m_pMainDlg->IsPlayingAnimation() ? _T("\x23F8") : _T("\x25B6"), S(28), _T("Play / Pause") },
+			{ IDM_ANIM_NEXT_FRAME, _T("\x23ED"), S(26), _T("Next frame") },
+			{ IDM_ANIM_SPEED, sSpeed, S(38), _T("Playback speed") },
+			{ IDM_ANIM_SAVE_FRAME, CNLS::GetString(_T("Save frame")), S(78), _T("Save current frame as PNG...") },
+		};
+		int nGap = S(4);
+		int nBtnH = max(S(18), barRect.Height() - S(6));
+		int nBtnTop = barRect.top + (barRect.Height() - nBtnH) / 2;
+		int nRightX = textRect.right;
+		for (int i = (int)(sizeof(btns) / sizeof(btns[0])) - 1; i >= 0; i--) {
+			CRect btnRect(nRightX - btns[i].Width, nBtnTop, nRightX, nBtnTop + nBtnH);
+			int nIdx = (int)m_animButtons.size();
+			bool bHover = (m_nHoverAnim == nIdx);
+			FillRoundRect(dc, btnRect, bHover ? m_colors.Pressed : m_colors.ButtonBackground, S(5), bHover ? m_colors.Accent : m_colors.Border);
+			dc.SetTextColor(m_colors.Text);
+			dc.DrawText(btns[i].Label, -1, &btnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			m_animButtons.push_back({ btnRect, btns[i].Cmd, btns[i].Tooltip });
+			nRightX = btnRect.left - nGap;
+		}
+		CRect frameMeasure(0, 0, 0, 0);
+		dc.DrawText(sFrame, -1, &frameMeasure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+		CRect frameRect(nRightX - frameMeasure.Width() - S(4), textRect.top, nRightX - S(4), textRect.bottom);
+		dc.SetTextColor(m_colors.DimText);
+		dc.DrawText(sFrame, -1, &frameRect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		textRect.right = frameRect.left - nPadding;
+	}
 
 	// the right part shows the temporary message or the tooltip of the hovered toolbar button
 	CString sRight = m_sMessage;
@@ -1432,10 +1532,12 @@ void CWindowChrome::PaintStatusBar(CDC& dc) {
 }
 
 void CWindowChrome::PaintSideButton(CDC& dc, const CRect& rect, LPCTSTR sText, bool bChecked, bool bHover, bool bEnabled) {
-	COLORREF background = bChecked ? m_colors.Checked : bHover && bEnabled ? m_colors.Hover : m_colors.Background;
-	FillRoundRect(dc, rect, background, S(6));
+	COLORREF background = bChecked ? m_colors.Checked : (bHover && bEnabled) ? m_colors.Hover : m_colors.ButtonBackground;
+	COLORREF border = bChecked ? m_colors.Accent : (bHover && bEnabled) ? m_colors.DimText : m_colors.Border;
+	FillRoundRect(dc, rect, background, S(6), bEnabled ? border : CLR_INVALID);
 	dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.DimText);
 	CRect textRect = rect;
+	textRect.DeflateRect(S(4), 0);
 	dc.DrawText(sText, -1, &textRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
@@ -1903,17 +2005,18 @@ int CWindowChrome::PaintEditTab(CDC& dc, int nWidth, int nY) {
 		// track with the default position mark and the knob
 		CRect hitRect(nPad, nY, nPad + nInnerWidth, nY + nTrackHeight);
 		AddSideHit(SH_Slider, nSlider, hitRect, _T("Drag to change, double click to reset"));
+		bool bSliderHover = m_nHoverSide == (int)m_sideHits.size() - 1;
 		int nMargin = S(7);
 		int nTrackLeft = hitRect.left + nMargin, nTrackRight = hitRect.right - nMargin;
 		int nTrackY = hitRect.top + nTrackHeight / 2;
-		dc.FillSolidRect(nTrackLeft, nTrackY - S(1), nTrackRight - nTrackLeft, S(2), m_colors.Border);
+		FillRoundRect(dc, CRect(nTrackLeft, nTrackY - S(1), nTrackRight, nTrackY + S(2)), m_colors.Border, S(3));
 		int nDefaultX = nTrackLeft + (int)(SliderToPosition(slider, GetSliderDefault(slider)) * (nTrackRight - nTrackLeft) + 0.5);
-		dc.FillSolidRect(nDefaultX, nTrackY - S(4), max(1, S(1)), S(8), m_colors.DimText);
+		dc.FillSolidRect(nDefaultX, nTrackY - S(4), max(1, S(1)), S(9), m_colors.DimText);
 		int nKnobX = nTrackLeft + (int)(SliderToPosition(slider, dValue) * (nTrackRight - nTrackLeft) + 0.5);
-		if (bEnabled) {
-			dc.FillSolidRect(min(nDefaultX, nKnobX), nTrackY - S(1), abs(nKnobX - nDefaultX), S(2), m_colors.Accent);
+		if (bEnabled && nKnobX != nDefaultX) {
+			FillRoundRect(dc, CRect(min(nDefaultX, nKnobX), nTrackY - S(1), max(nDefaultX, nKnobX), nTrackY + S(2)), m_colors.Accent, S(3));
 		}
-		int nKnob = S(6);
+		int nKnob = (m_nDragSlider == nSlider || bSliderHover) ? S(7) : S(6);
 		CRect knobRect(nKnobX - nKnob, nTrackY - nKnob, nKnobX + nKnob, nTrackY + nKnob);
 		COLORREF knobColor = !bEnabled ? m_colors.Border : (m_nDragSlider == nSlider) ? m_colors.Text : m_colors.Accent;
 		CBrush knobBrush;
@@ -2009,30 +2112,54 @@ int CWindowChrome::PaintDrawTab(CDC& dc, int nWidth, int nY) {
 		nY += S(24);
 	};
 
-	// tools, three per row
-	SectionTitle(_T("Tool"));
-	struct { LPCTSTR Text; CAnnotations::ETool Tool; LPCTSTR Tooltip; } tools[] = {
+	// Drawing & shape tools (3 per row)
+	SectionTitle(_T("Shapes & drawing"));
+	struct CToolEntry { LPCTSTR Text; CAnnotations::ETool Tool; LPCTSTR Tooltip; };
+	const CToolEntry drawTools[] = {
 		{ _T("Pen"), CAnnotations::TOOL_PEN, _T("Draw freehand") },
 		{ _T("Highlighter"), CAnnotations::TOOL_HIGHLIGHTER, _T("Mark with a transparent wide pen") },
-		{ _T("Rectangle"), CAnnotations::TOOL_RECTANGLE, _T("Draw a rectangle") },
-		{ _T("Arrow"), CAnnotations::TOOL_ARROW, _T("Draw an arrow") },
+		{ _T("Line"), CAnnotations::TOOL_LINE, _T("Draw a straight line (Shift: 45\x00B0)") },
+		{ _T("Arrow"), CAnnotations::TOOL_ARROW, _T("Draw an arrow (Shift: 45\x00B0)") },
+		{ _T("Rectangle"), CAnnotations::TOOL_RECTANGLE, _T("Draw a rectangle (Shift: square)") },
+		{ _T("Ellipse"), CAnnotations::TOOL_ELLIPSE, _T("Draw an ellipse or circle (Shift: circle)") },
+		{ _T("Filled rect"), CAnnotations::TOOL_FILLED_RECT, _T("Draw a filled rectangle (Shift: square)") },
 		{ _T("Text"), CAnnotations::TOOL_TEXT, _T("Click on the image to write a text") },
-		{ _T("Remove color"), CAnnotations::TOOL_REMOVE_COLOR, _T("Click on a color to make the connected area transparent, the width sets the tolerance") },
+		{ _T("Step (1,2,3)"), CAnnotations::TOOL_STEP, _T("Click on the image to place numbered step markers (1, 2, 3...)") },
+	};
+	int nColumnWidth = (nInnerWidth - 2 * S(6)) / 3;
+	auto PaintToolGrid = [&](const CToolEntry* pList, int nCount) {
+		for (int i = 0; i < nCount; i++) {
+			int nX = nPad + (i % 3) * (nColumnWidth + S(6));
+			CRect buttonRect(nX, nY, nX + nColumnWidth, nY + nButtonHeight);
+			AddSideHit(SH_Tool, pList[i].Tool, buttonRect, pList[i].Tooltip);
+			bool bHover = m_nHoverSide == (int)m_sideHits.size() - 1;
+			PaintSideButton(dc, buttonRect, CNLS::GetString(pList[i].Text), pAnnotations->GetTool() == pList[i].Tool, bHover, true);
+			if (i % 3 == 2) nY += nButtonHeight + S(6);
+		}
+		if (nCount % 3 != 0) nY += nButtonHeight + S(6);
+	};
+	PaintToolGrid(drawTools, (int)(sizeof(drawTools) / sizeof(drawTools[0])));
+
+	// Privacy & selection tools
+	nY += S(4);
+	SectionTitle(_T("Privacy & select"));
+	const CToolEntry privacyTools[] = {
 		{ _T("Pixelate"), CAnnotations::TOOL_PIXELATE, _T("Hides an area (faces, names, numbers) with large blocks, drag a rectangle") },
+		{ _T("Blur"), CAnnotations::TOOL_BLUR, _T("Hides an area with a smooth Gaussian blur, drag a rectangle") },
+		{ _T("Remove color"), CAnnotations::TOOL_REMOVE_COLOR, _T("Click on a color to make the connected area transparent, the width sets the tolerance") },
 		{ _T("Select / move"), CAnnotations::TOOL_SELECT, _T("Click a drawing or the signature: drag to move it, drag a corner to resize it, Del removes it") },
 		{ _T("Off"), CAnnotations::TOOL_NONE, _T("No tool, the mouse pans and selects again") },
 	};
-	int nColumnWidth = (nInnerWidth - 2 * S(6)) / 3;
-	for (int i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) {
-		int nX = nPad + (i % 3) * (nColumnWidth + S(6));
-		CRect buttonRect(nX, nY, nX + nColumnWidth, nY + nButtonHeight);
-		AddSideHit(SH_Tool, tools[i].Tool, buttonRect, tools[i].Tooltip);
-		bool bHover = m_nHoverSide == (int)m_sideHits.size() - 1;
-		PaintSideButton(dc, buttonRect, CNLS::GetString(tools[i].Text), pAnnotations->GetTool() == tools[i].Tool, bHover, true);
-		if (i % 3 == 2) nY += nButtonHeight + S(6);
+	PaintToolGrid(privacyTools, (int)(sizeof(privacyTools) / sizeof(privacyTools[0])));
+	{
+		dc.SetTextColor(m_colors.DimText);
+		CRect tipRect(nPad, nY, nPad + nInnerWidth, nY);
+		LPCTSTR sTip = CNLS::GetString(_T("Hold Shift for circle, square, or 45\x00B0 line."));
+		dc.DrawText(sTip, -1, &tipRect, DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+		tipRect.right = nPad + nInnerWidth;
+		dc.DrawText(sTip, -1, &tipRect, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+		nY = tipRect.bottom + S(10);
 	}
-	if ((sizeof(tools) / sizeof(tools[0])) % 3 != 0) nY += nButtonHeight + S(6);
-	nY += S(6);
 
 	// colors
 	SectionTitle(_T("Color"));
@@ -2046,7 +2173,7 @@ int CWindowChrome::PaintDrawTab(CDC& dc, int nWidth, int nY) {
 		if (pAnnotations->GetColor() == colors[i]) {
 			FillRoundRect(dc, CRect(swatchRect.left - S(3), swatchRect.top - S(3), swatchRect.right + S(3), swatchRect.bottom + S(3)), m_colors.Accent, S(8));
 		}
-		FillRoundRect(dc, swatchRect, colors[i], S(6));
+		FillRoundRect(dc, swatchRect, colors[i], S(6), m_colors.Border);
 	}
 	nY += nSwatch + S(14);
 
@@ -2060,10 +2187,13 @@ int CWindowChrome::PaintDrawTab(CDC& dc, int nWidth, int nY) {
 		AddSideHit(SH_Width, widths[i], buttonRect, NULL);
 		bool bHover = m_nHoverSide == (int)m_sideHits.size() - 1;
 		PaintSideButton(dc, buttonRect, _T(""), pAnnotations->GetWidth() == widths[i], bHover, true);
-		int nLine = max(1, S(widths[i]) / 2);
-		dc.FillSolidRect(buttonRect.left + S(10), buttonRect.CenterPoint().y - nLine / 2, buttonRect.Width() - S(20), nLine, m_colors.Text);
+		int nLine = max(2, S(widths[i]) / 2);
+		CRect barRect(buttonRect.left + S(10), buttonRect.CenterPoint().y - nLine / 2, buttonRect.right - S(10), buttonRect.CenterPoint().y - nLine / 2 + nLine);
+		FillRoundRect(dc, barRect, m_colors.Text, nLine);
 	}
-	nY += nButtonHeight + S(14);
+	nY += nButtonHeight + S(12);
+	DrawHorizontalLine(dc, nPad, nPad + nInnerWidth, nY, m_colors.Border);
+	nY += S(12);
 
 	// actions
 	bool bHasDrawing = !pAnnotations->IsEmpty();

@@ -1370,3 +1370,52 @@ Save the changed keyboard shortcuts?	¿Guardar los atajos de teclado modificados
 Drag over the text to copy it, double click copies a line, Ctrl+A selects all, Esc ends.	Arrastre sobre el texto para copiarlo, doble clic copia una línea, Ctrl+A selecciona todo, Esc termina.
 %d words were copied to the clipboard.	Se han copiado %d palabras al portapapeles.
 Marks the text in the image, drag over it to copy it	Marca el texto de la imagen, arrastre sobre él para copiarlo
+
+Command palette	Paleta de comandos
+Command palette...	Paleta de comandos...
+Type a command name...	Escribe el nombre de un comando...
+Combine into PDF...	Combinar en PDF...
+Combined %d images into PDF.	%d imágenes combinadas en PDF.
+Recycle smaller copies	Eliminar copias más pequeñas
+Move %d smaller duplicate photos (%.1f MB) to the recycle bin? The largest file in each group is kept.	¿Mover %d fotos duplicadas más pequeñas (%.1f MB) a la papelera? Se conserva el archivo más grande de cada grupo.
+Blur	Desenfocar
+Blur (hide an area)	Desenfocar (ocultar un área)
+Hides an area with a smooth Gaussian blur, drag a rectangle	Oculta un área con desenfoque gaussiano, arrastra un rectángulo
+Step (1,2,3)	Paso (1,2,3)
+Step number (1, 2, 3)	Número de paso (1, 2, 3)
+Click on the image to place numbered step markers (1, 2, 3...)	Haz clic en la imagen para colocar marcadores numerados (1, 2, 3...)
+Pin to screen (Ctrl+P)	Fijar en pantalla (Ctrl+P)
+Pinned screenshot	Captura fijada
+Reset zoom (100%)	Restablecer zoom (100 %)
+Take screenshot (3 s delay)	Tomar captura (retraso de 3 s)
+Take screenshot (5 s delay)	Tomar captura (retraso de 5 s)
+Screenshot in %d s (Esc to cancel)	Captura en %d s (Esc para cancelar)
+Save frame	Guardar fotograma
+The frame was saved.	Se guardó el fotograma.
+Play / pause animation	Reproducir / pausar animación
+Previous animation frame	Fotograma anterior de la animación
+Next animation frame	Fotograma siguiente de la animación
+Cycle animation speed	Cambiar velocidad de animación
+Save current frame as PNG...	Guardar fotograma actual como PNG...
+Animation	Animación
+Sort	Ordenar
+Shapes & drawing	Formas y dibujo
+Privacy & select	Privacidad y selección
+Line	Línea
+Ellipse	Elipse
+Filled rect	Relleno
+Draw a straight line (Shift: 45°)	Dibujar una línea recta (Mayús: 45°)
+Draw an arrow (Shift: 45°)	Dibujar una flecha (Mayús: 45°)
+Draw a rectangle (Shift: square)	Dibujar un rectángulo (Mayús: cuadrado)
+Draw an ellipse or circle (Shift: circle)	Dibujar una elipse o círculo (Mayús: círculo)
+Draw a filled rectangle (Shift: square)	Dibujar un rectángulo relleno (Mayús: cuadrado)
+Line (Shift: 45°)	Línea (Mayús: 45°)
+Arrow (Shift: 45°)	Flecha (Mayús: 45°)
+Rectangle (Shift: square)	Rectángulo (Mayús: cuadrado)
+Ellipse / Circle (Shift: circle)	Elipse / Círculo (Mayús: círculo)
+Filled rectangle (Shift: square)	Rectángulo relleno (Mayús: cuadrado)
+Hold Shift for circle, square, or 45° line.	Mantén Mayús para círculo, cuadrado o línea a 45°.
+Previous frame	Fotograma anterior
+Play / Pause	Reproducir / Pausar
+Next frame	Fotograma siguiente
+Playback speed	Velocidad de reproducción

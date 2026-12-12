@@ -264,11 +264,26 @@ const CHistogram* CJPEGImage::GetOriginalHistogram() {
 
 const CHistogram* CJPEGImage::GetProcessedHistogram() {
 	assert(!m_bIsThumbnailImage);
+	if (m_imageProcParams.Contrast == -1) {
+		return NULL;
+	}
+	// Fast path: when tone/color adjustments are neutral, reuse the original histogram computed on load
+	// instead of synchronously building a thumbnail DIB and recomputing the histogram on the UI thread.
+	bool bNeutral = fabs(m_imageProcParams.Contrast) < 1e-6 &&
+		fabs(m_imageProcParams.Gamma - 1.0) < 1e-6 &&
+		fabs(m_imageProcParams.Saturation - 1.0) < 1e-6 &&
+		fabs(m_imageProcParams.CyanRed) < 1e-6 &&
+		fabs(m_imageProcParams.MagentaGreen) < 1e-6 &&
+		fabs(m_imageProcParams.YellowBlue) < 1e-6 &&
+		!GetProcessingFlag(m_eProcFlags, PFLAG_AutoContrast) &&
+		!GetProcessingFlag(m_eProcFlags, PFLAG_LDC);
+	if (bNeutral) {
+		return GetOriginalHistogram();
+	}
 	if (m_pHistogramThumbnail == NULL) {
 		m_pHistogramThumbnail = CreateThumbnailImage();
 	}
-	return (m_imageProcParams.Contrast == -1) ? NULL : 
-		m_pHistogramThumbnail->GetHistogramOfProcessedDIB(
+	return m_pHistogramThumbnail->GetHistogramOfProcessedDIB(
 		CImageProcessingParams(m_imageProcParams.Contrast, m_imageProcParams.Gamma, m_imageProcParams.Saturation,
 		0.0, m_imageProcParams.ColorCorrectionFactor, m_imageProcParams.ContrastCorrectionFactor, 
 		m_imageProcParams.LightenShadows, m_imageProcParams.DarkenHighlights, m_imageProcParams.LightenShadowSteepness, 

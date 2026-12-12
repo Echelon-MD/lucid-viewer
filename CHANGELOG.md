@@ -1,5 +1,73 @@
 # Changelog
 
+## 1.2.0 (2026-12-13)
+
+### New
+- **Command palette** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, Help menu): searchable window listing Lucid Viewer
+  commands with their current keyboard shortcuts; searches both English and translated names.
+- **Combine images into a single PDF**: select multiple images in the folder thumbnails (<kbd>G</kbd>) → *Combine into PDF...*,
+  or from the command line with `/mergepdf:<output.pdf> <files...>`.
+- **Animated image playback controls**: status bar controls for animated GIF, APNG and WebP files with play/pause,
+  previous/next frame stepping, playback speed (`0.5x`, `1x`, `2x`), frame counter and *Save frame* as PNG.
+- **Screenshot tool upgrades**:
+  - **Fullscreen game & HDR capture**: uses DXGI Desktop Duplication per monitor (dynamically loaded, with automatic GDI
+    fallback and HDR scRGB/10-bit tone mapping), a low-level keyboard hook for reliable <kbd>PrintScreen</kbd> capture in
+    DirectX/Vulkan fullscreen games, and reliable topmost foreground activation.
+  - **More shapes & Shift-constrain**: added **Ellipse / Circle**, **Straight line**, and **Filled rectangle** tools with
+    <kbd>Shift</kbd>-constrained perfect circles, squares, and 45° lines in both the screenshot tool (in a compact 2-column
+    vector-icon bar) and the viewer's Draw panel.
+  - **Pin to screen** (<kbd>Ctrl</kbd>+<kbd>P</kbd> or toolbar button): keeps a captured region floating on top of other
+    windows; drag to move, scroll to zoom, <kbd>Ctrl</kbd>+<kbd>C</kbd> to copy, <kbd>Esc</kbd> or double click to close.
+  - **Delayed capture (3 s / 5 s)**: Tools menu, tray menu, or `/capture /delay:3` with a live countdown overlay to capture
+    menus and tooltips.
+  - **Gaussian blur** and **step numbering (`1`, `2`, `3`)** tools in both the Draw panel and the screenshot tool.
+- **Much faster large photo transitions (20 MB+ files)**:
+  - Parallel multi-threaded read-ahead decoding (`2`–`4` worker threads depending on CPU cores) and a memory-budgeted
+    bidirectional cache (`6` buffers, keeping both forward and backward neighbors warm on direction changes).
+  - Up to `8` CPU cores used automatically for SIMD HQ resampling (previously capped at `4`), larger resize filter cache,
+    `FILE_FLAG_SEQUENTIAL_SCAN` I/O, lock-free TurboJPEG allocation without `GlobalAlloc`, and fast-path opaque alpha loops
+    for PNG/WebP/JXL/AVIF/HEIF.
+  - Eliminated UI-thread stalls during browsing: reuses the background-computed histogram when color sliders are neutral,
+    caches status bar file sizes, skips redundant window resizes when consecutive photos share dimensions, and uses
+    fast-first-frame progressive display when skipping rapidly past prefetch.
+- **Refined UI design & usability**:
+  - Updated dark and light palettes with cleaner button contrast, subtle borders, active-tool accent outlines, slider hover
+    states, filmstrip hover feedback, status bar middot separators, a toolbar button for the Command Palette, and reorganized
+    Draw panel sections.
+  - Fixed status bar hit-testing, hover highlights, and tooltips for animated image playback buttons.
+- **Faster similar photo finder & smart cleanup**: similarity grouping now uses exact 7-band Multi-Index Hashing on the
+  background thread with reusable GDI resources, adds a **Recycle smaller copies** action (keeping the largest photo in
+  each group after confirmation) and updates group counts immediately after deletions.
+- **XMP GPS removal**: *Remove GPS location* now also strips `exif:GPS*` attributes and elements from XMP chunks in PNG
+  (`iTXt`) and WebP (`XMP `) files.
+
+### Fixed
+- **JPEG MPF parser overflow**: fixed a 32-bit integer overflow in `FindMpf` (`16 * nCount`) and added TIFF magic header
+  verification; `CJpegTrailerGuard::Restore` now uses atomic `WriteFileData` replacement.
+- **Folder thumbnails shutdown & cache**: worker threads are now joined before GDI+ shutdown instead of detached, and the
+  thumbnail cache uses O(1) LRU eviction instead of clearing all 1,500 thumbnails at once. Shared shell thumbnail loading
+  (`ShellThumbnails`) also fixes top-down DIB handling on the start screen.
+- **Directory watcher stability**: fixed `CreateFile` `INVALID_HANDLE_VALUE` check, switched from `_beginthread` /
+  `TerminateThread` to `_beginthreadex` with clean shutdown, and fixed `WaitForMultipleObjects` handle count tracking.
+- **Batch converter IPC & resources**: validated `WM_COPYDATA` pointer/alignment/size, kept pumping messages during
+  single-file conversions so subsequent Explorer invocations do not stall, checked `_beginthreadex`, and released the
+  progress window font.
+- **Text utilities hardening (`TextUtils.h`)**: single-pass `ExpandRenamePattern` prevents placeholder injection when a
+  file name contains `{date}` or `{n}`, blocks invalid/reserved Windows file names (`..`, `CON`, trailing dots, control
+  chars), fixes overlapping matches in `ContainsCommandName`, validates `ImageMimeType`, preserves previous filters on
+  empty `from:`/`to:` in `ParseSearchQuery`, and handles consecutive dots in `CompareVersions`.
+- **Duplicates, Share, OCR & Background removal**: added `CreateDIBSection` NULL check and coalesced progress messages
+  to prevent 10,000-message queue overflow dropping `WM_SCAN_DONE`; fixed multi-window `DataTransferManager` registration,
+  exception-safe deferral completion and balanced `OleUninitialize`; added buffer validation and `>= 1` target dimension
+  clamping for extreme aspect ratios in OCR; added `CoInitializeEx` and atomic `MoveFileExW` for model download.
+- **Date parser & GPS offset bounds**: rejected negative hour/minute/second values in `ParseDate`/`ParseExifDate` and
+  protected TIFF header/IFD0 in `StripGps`.
+
+### Testing & CI
+- Extracted pure production helpers into `CoreUtils.h` and expanded `tests/UnitTests/UnitTests.cpp` to directly test
+  production parsers, XMP GPS stripping, Multi-Index Hashing, LRU eviction, IPC validation and concurrency invariants.
+- Added permanent corrupt-file & converter smoke tests (`tests/FuzzTests/run_corrupt_tests.ps1`) to GitHub Actions CI.
+
 ## 1.1.4 (2026-12-13)
 
 There is no release 1.1.3, its ARM64 build failed.

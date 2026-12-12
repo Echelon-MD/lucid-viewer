@@ -7,14 +7,49 @@
 #include "ProcessParams.h"
 #include "BasicProcessing.h"
 
+static unsigned long long ComputeCacheMemoryBudget() {
+	MEMORYSTATUSEX memStatus{ 0 };
+	memStatus.dwLength = sizeof(memStatus);
+	unsigned long long nBudget = 512ULL * 1024 * 1024;
+	if (::GlobalMemoryStatusEx(&memStatus) && memStatus.ullTotalPhys > 0) {
+		nBudget = memStatus.ullTotalPhys / 4;
+	}
+#ifdef _WIN64
+	const unsigned long long nMin = 256ULL * 1024 * 1024;
+	const unsigned long long nMax = 1024ULL * 1024 * 1024;
+#else
+	const unsigned long long nMin = 128ULL * 1024 * 1024;
+	const unsigned long long nMax = 256ULL * 1024 * 1024;
+#endif
+	if (nBudget < nMin) nBudget = nMin;
+	if (nBudget > nMax) nBudget = nMax;
+	return nBudget;
+}
+
+unsigned long long CJPEGProvider::EstimateImageBytes(const CJPEGImage* pImage) {
+	if (pImage == NULL) return 0;
+	unsigned long long nOrig = (unsigned long long)max(0, pImage->OrigWidth()) * max(0, pImage->OrigHeight()) * max(3, pImage->OriginalChannels());
+	unsigned long long nDib = (unsigned long long)max(0, pImage->DIBWidth()) * max(0, pImage->DIBHeight()) * 4;
+	return nOrig + nDib;
+}
+
+unsigned long long CJPEGProvider::TotalCachedBytes() const {
+	unsigned long long nTotal = 0;
+	for (const CImageRequest* pReq : m_requestList) {
+		nTotal += EstimateImageBytes(pReq->Image);
+	}
+	return nTotal;
+}
+
 CJPEGProvider::CJPEGProvider(HWND handlerWnd, int nNumThreads, int nNumBuffers) {
 	m_hHandlerWnd = handlerWnd;
-	m_nNumThread = nNumThreads;
-	m_nNumBuffers = nNumBuffers;
+	m_nNumThread = max(1, nNumThreads);
+	m_nNumBuffers = max(m_nNumThread + 1, nNumBuffers);
+	m_nMaxCacheBytes = ComputeCacheMemoryBudget();
 	m_nCurrentTimeStamp = 0;
 	m_eOldDirection = FORWARD;
-	m_pWorkThreads = new CImageLoadThread*[nNumThreads];
-	for (int i = 0; i < nNumThreads; i++) {
+	m_pWorkThreads = new CImageLoadThread*[m_nNumThread];
+	for (int i = 0; i < m_nNumThread; i++) {
 		m_pWorkThreads[i] = new CImageLoadThread();
 	}
 }
@@ -43,16 +78,14 @@ CJPEGImage* CJPEGProvider::RequestImage(CFileList* pFileList, EReadAheadDirectio
 	// Search if we have the requested image already present or in progress
 	CImageRequest* pRequest = FindRequest(strFileName, nFrameIndex);
 	bool bDirectionChanged = eDirection != m_eOldDirection || eDirection == TOGGLE;
-	bool bRemoveAlsoActiveRequests = bDirectionChanged; // if direction changed, all read-ahead requests are wrongly guessed
 	bool bWasOutOfMemory = false;
 	m_eOldDirection = eDirection;
 
 	if (pRequest == NULL) {
 		// no request pending for this file, add to request queue and start async
 		pRequest = StartNewRequest(strFileName, nFrameIndex, processParams);
-		// wait with read ahead when direction changed - maybe user just wants to re-see last image
-		if (!bDirectionChanged && eDirection != NONE) {
-			// start parallel if more than one thread
+		if (eDirection != NONE) {
+			// start parallel read-ahead on the remaining idle worker threads
 			StartNewRequestBundle(pFileList, eDirection, processParams, m_nNumThread - 1, NULL);
 		}
 	}
@@ -95,13 +128,15 @@ CJPEGImage* CJPEGProvider::RequestImage(CFileList* pFileList, EReadAheadDirectio
 		}
 	}
 
-	// cleanup stuff no longer used
-	RemoveUnusedImages(bRemoveAlsoActiveRequests);
+	// cleanup stuff no longer used (keep already-ready neighbors on direction change so back/forth is instant)
+	RemoveUnusedImages(false);
 	ClearOldestInactiveRequest();
 
 	// check if we shall start new requests (don't start another request if we are short of memory!)
-	if (m_requestList.size() < (unsigned int)m_nNumBuffers && !bDirectionChanged && !bWasOutOfMemory && eDirection != NONE) {
-		StartNewRequestBundle(pFileList, eDirection, processParams, m_nNumThread, pRequest);
+	if (!bWasOutOfMemory && eDirection != NONE && m_requestList.size() < (unsigned int)m_nNumBuffers) {
+		int nAvailableSlots = m_nNumBuffers - (int)m_requestList.size();
+		int nToStart = min(m_nNumThread, nAvailableSlots);
+		StartNewRequestBundle(pFileList, eDirection, processParams, nToStart, pRequest);
 	}
 
 	bOutOfMemory = pRequest->OutOfMemory;
@@ -166,7 +201,11 @@ bool CJPEGProvider::ClearRequest(CJPEGImage* pImage, bool releaseLockedFile) {
 	std::list<CImageRequest*>::iterator iter;
 	for (iter = m_requestList.begin( ); iter != m_requestList.end( ); iter++ ) {
 		if ((*iter)->Image == pImage) {
-			if (releaseLockedFile) m_pWorkThreads[0]->ReleaseFile((*iter)->FileName);
+			if (releaseLockedFile) {
+				for (int i = 0; i < m_nNumThread; i++) {
+					m_pWorkThreads[i]->ReleaseFile((*iter)->FileName);
+				}
+			}
 			// images that are not ready cannot be removed yet
 			if ((*iter)->Ready) {
 				DeleteElementAt(iter);
@@ -214,14 +253,11 @@ CJPEGProvider::CImageRequest* CJPEGProvider::StartRequestAndWaitUntilReady(LPCTS
 
 void CJPEGProvider::StartNewRequestBundle(CFileList* pFileList, EReadAheadDirection eDirection, 
 										  const CProcessParams & processParams, int nNumRequests, CImageRequest* pLastReadyRequest) {
-	if (nNumRequests == 0 || pFileList == NULL) {
+	if (nNumRequests <= 0 || pFileList == NULL) {
 		return;
 	}
-	for (int i = 0; i < nNumRequests; i++) {
-		bool bSwitchImage = true;
-		int nFrameIndex = (pLastReadyRequest != NULL) ? Helpers::GetFrameIndex(pLastReadyRequest->Image, eDirection == FORWARD, true, bSwitchImage) : 0;
-		LPCTSTR sFileName = bSwitchImage ? pFileList->PeekNextPrev(i + 1, eDirection == FORWARD, eDirection == TOGGLE) : pFileList->Current();
-		if (sFileName != NULL && FindRequest(sFileName, nFrameIndex) == NULL) {
+	auto QueueSpeculative = [&](LPCTSTR sFileName, int nFrameIndex) {
+		if (sFileName != NULL && FindRequest(sFileName, nFrameIndex) == NULL && m_requestList.size() < (unsigned int)m_nNumBuffers) {
 			if (GetProcessingFlag(PFLAG_NoProcessingAfterLoad, processParams.ProcFlags)) {
 				// The read ahead threads need this flag to be deleted - we can speculatively process the image with good hit rate
 				CProcessParams paramsCopied = processParams;
@@ -231,6 +267,22 @@ void CJPEGProvider::StartNewRequestBundle(CFileList* pFileList, EReadAheadDirect
 				StartNewRequest(sFileName, nFrameIndex, processParams);
 			}
 		}
+	};
+
+	bool bIsMultiFrame = pLastReadyRequest != NULL && pLastReadyRequest->Image != NULL && pLastReadyRequest->Image->NumberOfFrames() > 1;
+	for (int i = 0; i < nNumRequests; i++) {
+		bool bSwitchImage = true;
+		int nFrameIndex = (pLastReadyRequest != NULL) ? Helpers::GetFrameIndex(pLastReadyRequest->Image, eDirection == FORWARD, true, bSwitchImage) : 0;
+		LPCTSTR sFileName = bSwitchImage ? pFileList->PeekNextPrev(i + 1, eDirection == FORWARD, eDirection == TOGGLE) : pFileList->Current();
+		QueueSpeculative(sFileName, nFrameIndex);
+	}
+
+	// Bidirectional lookahead: also keep 1 neighbor in the opposite direction warm when memory and slots allow
+	if (!bIsMultiFrame && (eDirection == FORWARD || eDirection == BACKWARD) &&
+		m_requestList.size() < (unsigned int)m_nNumBuffers &&
+		TotalCachedBytes() < (m_nMaxCacheBytes * 3) / 4) {
+		LPCTSTR sOpposite = pFileList->PeekNextPrev(1, eDirection != FORWARD, false);
+		QueueSpeculative(sOpposite, 0);
 	}
 }
 
@@ -311,9 +363,10 @@ void CJPEGProvider::RemoveUnusedImages(bool bRemoveAlsoActiveRequests) {
 			}
 		}
 		nTimeStampToRemove = -2;
-		// Make one buffer free for next readahead (except when bRemoveAlsoActiveRequests)
+		// Make room for next readahead and keep total cached image bytes within memory budget
 		int nMaxListSize = bRemoveAlsoActiveRequests ? (unsigned int)m_nNumBuffers : (unsigned int)m_nNumBuffers - 1;
-		if (m_requestList.size() > (unsigned int)nMaxListSize) {
+		bool bOverMemoryBudget = m_requestList.size() > 2 && TotalCachedBytes() > m_nMaxCacheBytes;
+		if (m_requestList.size() > (unsigned int)nMaxListSize || bOverMemoryBudget) {
 			// remove element with smallest timestamp
 			if (nSmallestTimeStamp < INT_MAX) {
 				bRemoved = true;

@@ -1346,3 +1346,52 @@ Save the changed keyboard shortcuts?	Enregistrer les raccourcis clavier modifié
 Drag over the text to copy it, double click copies a line, Ctrl+A selects all, Esc ends.	Faites glisser sur le texte pour le copier, un double-clic copie une ligne, Ctrl+A sélectionne tout, Échap termine.
 %d words were copied to the clipboard.	%d mots ont été copiés dans le presse-papiers.
 Marks the text in the image, drag over it to copy it	Repère le texte de l'image, faites glisser dessus pour le copier
+
+Command palette	Palette de commandes
+Command palette...	Palette de commandes...
+Type a command name...	Saisir un nom de commande...
+Combine into PDF...	Fusionner en PDF...
+Combined %d images into PDF.	%d images fusionnées en PDF.
+Recycle smaller copies	Supprimer les copies plus petites
+Move %d smaller duplicate photos (%.1f MB) to the recycle bin? The largest file in each group is kept.	Déplacer %d photos en double plus petites (%.1f Mo) vers la corbeille ? Le fichier le plus grand de chaque groupe est conservé.
+Blur	Flouter
+Blur (hide an area)	Flouter (masquer une zone)
+Hides an area with a smooth Gaussian blur, drag a rectangle	Masque une zone avec un flou gaussien, tracez un rectangle
+Step (1,2,3)	Étape (1,2,3)
+Step number (1, 2, 3)	Numéro d'étape (1, 2, 3)
+Click on the image to place numbered step markers (1, 2, 3...)	Cliquez sur l'image pour placer des marqueurs numérotés (1, 2, 3...)
+Pin to screen (Ctrl+P)	Épingler à l'écran (Ctrl+P)
+Pinned screenshot	Capture épinglée
+Reset zoom (100%)	Réinitialiser le zoom (100 %)
+Take screenshot (3 s delay)	Prendre une capture (délai 3 s)
+Take screenshot (5 s delay)	Prendre une capture (délai 5 s)
+Screenshot in %d s (Esc to cancel)	Capture dans %d s (Échap pour annuler)
+Save frame	Enregistrer l'image
+The frame was saved.	L'image a été enregistrée.
+Play / pause animation	Lire / mettre en pause l'animation
+Previous animation frame	Image précédente de l'animation
+Next animation frame	Image suivante de l'animation
+Cycle animation speed	Changer la vitesse d'animation
+Save current frame as PNG...	Enregistrer l'image actuelle en PNG...
+Animation	Animation
+Sort	Trier
+Shapes & drawing	Formes et dessin
+Privacy & select	Confidentialité et sélection
+Line	Ligne
+Ellipse	Ellipse
+Filled rect	Plein
+Draw a straight line (Shift: 45°)	Tracer une ligne droite (Maj : 45°)
+Draw an arrow (Shift: 45°)	Tracer une flèche (Maj : 45°)
+Draw a rectangle (Shift: square)	Tracer un rectangle (Maj : carré)
+Draw an ellipse or circle (Shift: circle)	Tracer une ellipse ou un cercle (Maj : cercle)
+Draw a filled rectangle (Shift: square)	Tracer un rectangle plein (Maj : carré)
+Line (Shift: 45°)	Ligne (Maj : 45°)
+Arrow (Shift: 45°)	Flèche (Maj : 45°)
+Rectangle (Shift: square)	Rectangle (Maj : carré)
+Ellipse / Circle (Shift: circle)	Ellipse / Cercle (Maj : cercle)
+Filled rectangle (Shift: square)	Rectangle plein (Maj : carré)
+Hold Shift for circle, square, or 45° line.	Maintenez Maj pour un cercle, un carré ou une ligne à 45°.
+Previous frame	Image précédente
+Play / Pause	Lecture / Pause
+Next frame	Image suivante
+Playback speed	Vitesse de lecture

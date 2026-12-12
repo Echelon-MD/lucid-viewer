@@ -34,6 +34,10 @@ public:
 	static bool SaveImageAsPDF(LPCTSTR sFileName, CJPEGImage * pImage, const CImageProcessingParams& procParams,
 		EProcessingFlags eFlags, CSize targetSize);
 
+	// Combines several image files into one multi-page PDF document (one page per image at 96 DPI, JPEG compressed).
+	// Returns the number of pages written (0 on error).
+	static int SaveImagesAsPDF(LPCTSTR sFileName, const std::vector<CString>& files);
+
 	// Saves the image as HEIC (HEVC) or AVIF (AV1) with the Windows HEIF encoder (WIC). Needs the HEIF and HEVC video
 	// extensions of Windows, AV1 encoding needs Windows 11. Returns false if the encoder is not available.
 	static bool SaveImageAsHEIF(LPCTSTR sFileName, CJPEGImage * pImage, const CImageProcessingParams& procParams,

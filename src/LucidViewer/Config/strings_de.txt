@@ -1374,3 +1374,52 @@ Save the changed keyboard shortcuts?	Geänderte Tastenkürzel speichern?
 Drag over the text to copy it, double click copies a line, Ctrl+A selects all, Esc ends.	Zum Kopieren über den Text ziehen, Doppelklick kopiert eine Zeile, Strg+A wählt alles aus, Esc beendet.
 %d words were copied to the clipboard.	%d Wörter wurden in die Zwischenablage kopiert.
 Marks the text in the image, drag over it to copy it	Markiert den Text im Bild, zum Kopieren darüber ziehen
+
+Command palette	Befehlspalette
+Command palette...	Befehlspalette...
+Type a command name...	Befehlsname eingeben...
+Combine into PDF...	Als PDF zusammenführen...
+Combined %d images into PDF.	%d Bilder in einer PDF-Datei zusammengeführt.
+Recycle smaller copies	Kleinere Kopien löschen
+Move %d smaller duplicate photos (%.1f MB) to the recycle bin? The largest file in each group is kept.	%d kleinere doppelte Fotos (%.1f MB) in den Papierkorb verschieben? Die größte Datei jeder Gruppe bleibt erhalten.
+Blur	Weichzeichnen
+Blur (hide an area)	Weichzeichnen (Bereich verbergen)
+Hides an area with a smooth Gaussian blur, drag a rectangle	Verbirgt einen Bereich mit weichem Gauß-Weichzeichner, Rechteck aufziehen
+Step (1,2,3)	Schritt (1,2,3)
+Step number (1, 2, 3)	Schrittnummer (1, 2, 3)
+Click on the image to place numbered step markers (1, 2, 3...)	Auf das Bild klicken, um nummerierte Schrittmarkierungen (1, 2, 3...) zu setzen
+Pin to screen (Ctrl+P)	An Bildschirm anheften (Strg+P)
+Pinned screenshot	Angehefteter Screenshot
+Reset zoom (100%)	Zoom zurücksetzen (100 %)
+Take screenshot (3 s delay)	Screenshot aufnehmen (3 s Verzögerung)
+Take screenshot (5 s delay)	Screenshot aufnehmen (5 s Verzögerung)
+Screenshot in %d s (Esc to cancel)	Screenshot in %d s (Esc zum Abbrechen)
+Save frame	Frame speichern
+The frame was saved.	Der Frame wurde gespeichert.
+Play / pause animation	Animation abspielen / pausieren
+Previous animation frame	Vorheriger Animationsframe
+Next animation frame	Nächster Animationsframe
+Cycle animation speed	Animationsgeschwindigkeit wechseln
+Save current frame as PNG...	Aktuellen Frame als PNG speichern...
+Animation	Animation
+Sort	Sortieren
+Shapes & drawing	Formen & Zeichnen
+Privacy & select	Datenschutz & Auswahl
+Line	Linie
+Ellipse	Ellipse
+Filled rect	Gefüllt
+Draw a straight line (Shift: 45°)	Gerade Linie zeichnen (Umschalt: 45°)
+Draw an arrow (Shift: 45°)	Pfeil zeichnen (Umschalt: 45°)
+Draw a rectangle (Shift: square)	Rechteck zeichnen (Umschalt: Quadrat)
+Draw an ellipse or circle (Shift: circle)	Ellipse oder Kreis zeichnen (Umschalt: Kreis)
+Draw a filled rectangle (Shift: square)	Gefülltes Rechteck zeichnen (Umschalt: Quadrat)
+Line (Shift: 45°)	Linie (Umschalt: 45°)
+Arrow (Shift: 45°)	Pfeil (Umschalt: 45°)
+Rectangle (Shift: square)	Rechteck (Umschalt: Quadrat)
+Ellipse / Circle (Shift: circle)	Ellipse / Kreis (Umschalt: Kreis)
+Filled rectangle (Shift: square)	Gefülltes Rechteck (Umschalt: Quadrat)
+Hold Shift for circle, square, or 45° line.	Umschalt gedrückt halten für Kreis, Quadrat oder 45°-Linie.
+Previous frame	Vorheriger Frame
+Play / Pause	Abspielen / Pause
+Next frame	Nächster Frame
+Playback speed	Abspielgeschwindigkeit

@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 #include "resource.h"
 #include "Converter.h"
+#include "CoreUtils.h"
 #include "JPEGImage.h"
 #include "ImageLoadThread.h"
 #include "SaveImage.h"
@@ -68,6 +69,7 @@ namespace Converter {
 	// Verb of the versions before the program was renamed to Lucid Viewer, removed so Explorer does not show two menus
 	static const LPCTSTR LEGACY_EXPLORER_VERB_NAME = _T("JPEGView.Convert");
 	static const LPCTSTR COMMAND_CONVERT = _T("/convert:");
+	static const LPCTSTR COMMAND_MERGE_PDF = _T("/mergepdf:");
 	static const LPCTSTR COMMAND_REGISTER = _T("/registerconvertmenu");
 	static const LPCTSTR COMMAND_UNREGISTER = _T("/unregisterconvertmenu");
 
@@ -351,6 +353,7 @@ namespace Converter {
 		bool Collecting;
 		CString Errors;
 		HWND ProgressWnd, TextWnd, BarWnd;
+		HFONT Font;
 	};
 	static CBatch* s_pBatch = NULL;
 	// /silent: no message boxes, the exit code tells if all files were converted (for scripts and tests)
@@ -358,10 +361,10 @@ namespace Converter {
 
 	static LRESULT CALLBACK CollectorWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
 		if (nMsg == WM_COPYDATA && s_pBatch != NULL) {
-			COPYDATASTRUCT* pData = (COPYDATASTRUCT*)lParam;
-			if (pData->dwData == COPYDATA_FILE && pData->cbData >= sizeof(TCHAR)) {
+			CString sFilePath;
+			if (CoreUtils::ExtractCopyDataPath((const COPYDATASTRUCT*)lParam, sFilePath)) {
 				::EnterCriticalSection(&s_pBatch->Lock);
-				s_pBatch->Files.push_back(CString((LPCTSTR)pData->lpData, pData->cbData / sizeof(TCHAR) - 1));
+				s_pBatch->Files.push_back(sFilePath);
 				::LeaveCriticalSection(&s_pBatch->Lock);
 				if (s_pBatch->Collecting) {
 					::SetTimer(hWnd, COLLECT_TIMER, COLLECT_IDLE_TIME, NULL);
@@ -370,6 +373,7 @@ namespace Converter {
 				}
 				return TRUE;
 			}
+			return FALSE;
 		}
 		if (nMsg == WM_TIMER && wParam == COLLECT_TIMER) {
 			::KillTimer(hWnd, COLLECT_TIMER);
@@ -469,6 +473,7 @@ namespace Converter {
 		metrics.cbSize = sizeof(metrics);
 		::SystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
 		HFONT hFont = ::CreateFontIndirect(&metrics.lfMessageFont);
+		s_pBatch->Font = hFont;
 		int nButtonW = (int)(90 * dScale), nButtonH = (int)(26 * dScale), nBarH = (int)(16 * dScale);
 		s_pBatch->TextWnd = ::CreateWindow(_T("STATIC"), _T(""), WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, nPad, nPad,
 			client.right - 2 * nPad, (int)(36 * dScale), hWnd, NULL, hInstance, NULL);
@@ -518,6 +523,7 @@ namespace Converter {
 		batch.Cancel = false;
 		batch.Collecting = true;
 		batch.ProgressWnd = batch.TextWnd = batch.BarWnd = NULL;
+		batch.Font = NULL;
 		s_pBatch = &batch;
 
 		HINSTANCE hInstance = ::GetModuleHandle(NULL);
@@ -541,16 +547,29 @@ namespace Converter {
 			CreateProgressWindow();
 		}
 		HANDLE hThread = (HANDLE)_beginthreadex(NULL, 0, BatchThread, NULL, 0, NULL);
-		if (batch.ProgressWnd != NULL) {
-			while (::GetMessage(&msg, NULL, 0, 0) > 0) {
-				if (!::IsDialogMessage(batch.ProgressWnd, &msg)) {
-					::TranslateMessage(&msg);
-					::DispatchMessage(&msg);
+		if (hThread != NULL) {
+			if (batch.ProgressWnd != NULL) {
+				while (::GetMessage(&msg, NULL, 0, 0) > 0) {
+					if (!::IsDialogMessage(batch.ProgressWnd, &msg)) {
+						::TranslateMessage(&msg);
+						::DispatchMessage(&msg);
+					}
+				}
+				::WaitForSingleObject(hThread, INFINITE);
+			} else {
+				// Keep pumping messages so hCollector can still receive files from other Explorer processes
+				for (;;) {
+					DWORD nWait = ::MsgWaitForMultipleObjects(1, &hThread, FALSE, INFINITE, QS_ALLINPUT);
+					if (nWait == WAIT_OBJECT_0) break;
+					while (::PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+						::DispatchMessage(&msg);
+					}
 				}
 			}
+			::CloseHandle(hThread);
+		} else {
+			BatchThread(NULL);
 		}
-		::WaitForSingleObject(hThread, INFINITE);
-		::CloseHandle(hThread);
 		if (hCollector != NULL) {
 			// no more files are taken: a process that starts now converts its files itself
 			::DestroyWindow(hCollector);
@@ -559,6 +578,10 @@ namespace Converter {
 		BatchThread(NULL);
 		if (batch.ProgressWnd != NULL) {
 			::DestroyWindow(batch.ProgressWnd);
+		}
+		if (batch.Font != NULL) {
+			::DeleteObject(batch.Font);
+			batch.Font = NULL;
 		}
 		::ReleaseMutex(hMutex);
 		::CloseHandle(hMutex);
@@ -677,6 +700,7 @@ namespace Converter {
 
 	bool IsConverterCommandLine(LPCTSTR sCommandLine) {
 		return Helpers::stristr(sCommandLine, COMMAND_CONVERT) != NULL ||
+			Helpers::stristr(sCommandLine, COMMAND_MERGE_PDF) != NULL ||
 			Helpers::stristr(sCommandLine, COMMAND_REGISTER) != NULL ||
 			Helpers::stristr(sCommandLine, COMMAND_UNREGISTER) != NULL;
 	}
@@ -689,13 +713,16 @@ namespace Converter {
 		}
 
 		const CPreset* pPreset = NULL;
-		CString sPresetId;
+		CString sPresetId, sMergePdfTarget;
 		std::list<CString> files;
 		bool bRegister = false, bUnregister = false;
+		s_bSilent = false;
 		for (int i = 1; i < nArgs; i++) {
 			if (_tcsnicmp(pArgs[i], COMMAND_CONVERT, _tcslen(COMMAND_CONVERT)) == 0) {
 				sPresetId = pArgs[i] + _tcslen(COMMAND_CONVERT);
 				pPreset = FindPreset(sPresetId);
+			} else if (_tcsnicmp(pArgs[i], COMMAND_MERGE_PDF, _tcslen(COMMAND_MERGE_PDF)) == 0) {
+				sMergePdfTarget = pArgs[i] + _tcslen(COMMAND_MERGE_PDF);
 			} else if (_tcsicmp(pArgs[i], COMMAND_REGISTER) == 0) {
 				bRegister = true;
 			} else if (_tcsicmp(pArgs[i], COMMAND_UNREGISTER) == 0) {
@@ -733,6 +760,19 @@ namespace Converter {
 
 		if (bRegister || bUnregister) {
 			return (bRegister ? RegisterExplorerMenu() : UnregisterExplorerMenu()) ? 0 : 1;
+		}
+		if (!sMergePdfTarget.IsEmpty()) {
+			if (files.empty()) return 1;
+			CProcessingThreadPool::This().CreateThreadPoolThreads();
+			std::vector<CString> pdfFiles(files.begin(), files.end());
+			int nPages = CSaveImage::SaveImagesAsPDF(sMergePdfTarget, pdfFiles);
+			if (nPages == 0) {
+				if (!s_bSilent) {
+					::MessageBox(NULL, CNLS::GetString(_T("Error writing file to disk!")), _T(APP_TITLE), MB_OK | MB_ICONERROR);
+				}
+				return 1;
+			}
+			return 0;
 		}
 		CPreset parsedPreset;
 		if (pPreset == NULL && ParsePresetId(sPresetId, parsedPreset)) {

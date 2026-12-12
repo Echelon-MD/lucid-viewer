@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "Metadata.h"
+#include "CoreUtils.h"
 #include "NLS.h"
 #include "SettingsProvider.h"
 #include "DarkUI.h"
@@ -437,13 +438,7 @@ static bool ReadEmbeddedExif(LPCTSTR sFileName, std::vector<unsigned char>& tiff
 }
 
 static bool ParseExifDate(const CString& sText, SYSTEMTIME& time) {
-	memset(&time, 0, sizeof(time));
-	int nYear, nMonth, nDay, nHour = 0, nMinute = 0, nSecond = 0;
-	if (_stscanf_s(sText, _T("%d:%d:%d %d:%d:%d"), &nYear, &nMonth, &nDay, &nHour, &nMinute, &nSecond) < 3) return false;
-	if (nYear < 1601 || nMonth < 1 || nMonth > 12 || nDay < 1 || nDay > 31) return false;
-	time.wYear = (WORD)nYear; time.wMonth = (WORD)nMonth; time.wDay = (WORD)nDay;
-	time.wHour = (WORD)nHour; time.wMinute = (WORD)nMinute; time.wSecond = (WORD)nSecond;
-	return true;
+	return CoreUtils::ParseExifDate(sText, time);
 }
 
 // Values of the EXIF block that are not in the list of Windows yet
@@ -695,20 +690,8 @@ static bool ParseDouble(CString sText, double& dValue) {
 }
 
 static bool ParseDate(const CString& sText, FILETIME& fileTime) {
-	int n1 = 0, n2 = 0, n3 = 0, nHour = 0, nMinute = 0, nSecond = 0;
-	TCHAR sep1[2], sep2[2];
-	int nFields = _stscanf_s(sText, _T("%d%1[-:./]%d%1[-:./]%d %d:%d:%d"), &n1, sep1, 2, &n2, sep2, 2, &n3, &nHour, &nMinute, &nSecond);
-	if (nFields < 5) return false;
 	SYSTEMTIME local = { 0 };
-	if (n1 > 31) { // year first
-		local.wYear = (WORD)n1; local.wMonth = (WORD)n2; local.wDay = (WORD)n3;
-	} else {
-		local.wDay = (WORD)n1; local.wMonth = (WORD)n2; local.wYear = (WORD)n3;
-	}
-	local.wHour = (WORD)nHour; local.wMinute = (WORD)nMinute; local.wSecond = (WORD)nSecond;
-	if (local.wYear < 1601 || local.wMonth < 1 || local.wMonth > 12 || local.wDay < 1 || local.wDay > 31 || nHour > 23 || nMinute > 59 || nSecond > 59) {
-		return false;
-	}
+	if (!CoreUtils::ParseUserDate(sText, local)) return false;
 	SYSTEMTIME utc;
 	return ::TzSpecificLocalTimeToSystemTime(NULL, &local, &utc) && ::SystemTimeToFileTime(&utc, &fileTime);
 }
@@ -791,55 +774,10 @@ static bool ReadFileBytes(LPCTSTR sFileName, std::vector<char>& data) {
 	return bOK;
 }
 
-// Multi picture format (APP2 "MPF"): the image list has the size of the first image and the offsets of the others,
-// relative to the MP header. Returns false if there is none.
-struct CMpfEntries {
-	size_t Base;          // position of the MP header (TIFF header) in the file
-	size_t EntriesPos;    // position of the first 16 byte entry
-	int Count;
-	bool LittleEndian;
-};
-
-static unsigned int ReadUInt(const char* p, bool bLittle, int nBytes) {
-	const unsigned char* d = (const unsigned char*)p;
-	unsigned int n = 0;
-	for (int i = 0; i < nBytes; i++) n |= (unsigned int)d[bLittle ? i : nBytes - 1 - i] << (8 * i);
-	return n;
-}
-
-static void WriteUInt(char* p, unsigned int n, bool bLittle) {
-	for (int i = 0; i < 4; i++) p[bLittle ? i : 3 - i] = (char)((n >> (8 * i)) & 0xFF);
-}
-
-static bool FindMpf(const std::vector<char>& data, __int64 nEnd, CMpfEntries& mpf) {
-	size_t nLimit = (size_t)min((__int64)data.size(), nEnd > 0 ? nEnd : (__int64)data.size());
-	static const char signature[4] = { 'M', 'P', 'F', 0 };
-	for (size_t i = 0; i + 16 < nLimit && i < 256 * 1024; i++) {
-		if (memcmp(&data[i], signature, 4) != 0) continue;
-		size_t nBase = i + 4;
-		bool bLittle = data[nBase] == 'I';
-		unsigned int nIfd = ReadUInt(&data[nBase + 4], bLittle, 4);
-		if (nBase + nIfd + 2 > data.size()) return false;
-		int nTags = (int)ReadUInt(&data[nBase + nIfd], bLittle, 2);
-		int nCount = 0;
-		unsigned int nEntries = 0;
-		for (int t = 0; t < nTags; t++) {
-			size_t e = nBase + nIfd + 2 + 12 * t;
-			if (e + 12 > data.size()) return false;
-			unsigned int nTag = ReadUInt(&data[e], bLittle, 2);
-			unsigned int nValue = ReadUInt(&data[e + 8], bLittle, 4);
-			if (nTag == 0xB001) nCount = (int)nValue;
-			if (nTag == 0xB002) nEntries = nValue;
-		}
-		if (nCount < 2 || nEntries == 0 || nBase + nEntries + 16 * nCount > data.size()) return false;
-		mpf.Base = nBase;
-		mpf.EntriesPos = nBase + nEntries;
-		mpf.Count = nCount;
-		mpf.LittleEndian = bLittle;
-		return true;
-	}
-	return false;
-}
+using CoreUtils::CMpfEntries;
+using CoreUtils::ReadUInt;
+using CoreUtils::WriteUInt;
+using CoreUtils::FindMpf;
 
 CJpegTrailerGuard::CJpegTrailerGuard(LPCTSTR sFileName) : m_sFileName(sFileName) {
 	std::vector<char> data;
@@ -880,12 +818,7 @@ bool CJpegTrailerGuard::Restore() {
 			}
 		}
 	}
-	HANDLE hFile = ::CreateFile(m_sFileName, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-	if (hFile == INVALID_HANDLE_VALUE) return false;
-	DWORD nWritten = 0;
-	bool bOK = ::WriteFile(hFile, &data[0], (DWORD)data.size(), &nWritten, NULL) && nWritten == data.size() && ::SetEndOfFile(hFile);
-	::CloseHandle(hFile);
-	return bOK;
+	return WriteFileData(m_sFileName, data);
 }
 
 static bool WriteValues(LPCTSTR sFileName, const std::vector<std::pair<PROPERTYKEY, PROPVARIANT*>>& values, int& nWritten) {
@@ -1092,7 +1025,9 @@ static int StripGps(unsigned char* d, size_t n) {
 		for (unsigned k = 0; k < nGpsEntries; k++) {
 			size_t nTotal = 0;
 			size_t nPos = tiff.ValuePos(nGps + 2 + 12 * (size_t)k, nTotal);
-			if (nPos != SIZE_MAX && nTotal > 4) memset(d + nPos, 0, nTotal);
+			if (nPos != SIZE_MAX && nTotal > 4 && CoreUtils::IsSafeGpsValueOffset(nPos, nTotal, n, nIfd0)) {
+				memset(d + nPos, 0, nTotal);
+			}
 		}
 		// an empty directory, the pointer to it stays valid
 		memset(d + nGps, 0, 2 + 12 * (size_t)nGpsEntries + 4);
@@ -1101,14 +1036,14 @@ static int StripGps(unsigned char* d, size_t n) {
 	return 0;
 }
 
-// Removes the GPS values of the EXIF block of a PNG or WebP file, also the "exif:GPS..." text chunks of PNG files (ImageMagick).
+// Removes the GPS values of the EXIF and XMP blocks of a PNG or WebP file, and "exif:GPS..." text chunks of PNG files.
 // Returns the number of removed values, -1 on error.
 static int RemoveEmbeddedLocation(LPCTSTR sFileName) {
 	std::vector<char> data;
 	if (!ReadFileData(sFileName, data) || data.size() < 12) return -1;
 	unsigned char* d = (unsigned char*)&data[0];
 	size_t n = data.size();
-	int nRemoved = 0, nRemovedTexts = 0;
+	int nRemoved = 0;
 	static const unsigned char pngSignature[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
 	if (memcmp(d, pngSignature, 8) == 0) {
 		std::vector<char> result(data.begin(), data.begin() + 8);
@@ -1119,9 +1054,48 @@ static int RemoveEmbeddedLocation(LPCTSTR sFileName) {
 			unsigned char* pType = d + nChunk + 4;
 			unsigned char* pData = d + nChunk + 8;
 			bool bSkip = false;
+			bool bRebuiltChunk = false;
 			if (memcmp(pType, "tEXt", 4) == 0 || memcmp(pType, "zTXt", 4) == 0 || memcmp(pType, "iTXt", 4) == 0) {
-				bSkip = nLength >= 8 && memcmp(pData, "exif:GPS", 8) == 0;
-				if (bSkip) nRemovedTexts++;
+				if (nLength >= 8 && memcmp(pData, "exif:GPS", 8) == 0) {
+					bSkip = true;
+					nRemoved++;
+				} else if (memcmp(pType, "iTXt", 4) == 0 && nLength > 22 && memcmp(pData, "XML:com.adobe.xmp\0", 18) == 0) {
+					// iTXt format: keyword\0 + compFlag(1) + compMethod(1) + langTag\0 + translatedKeyword\0 + text
+					unsigned char compFlag = pData[18];
+					if (compFlag == 0) {
+						size_t nTextOffset = 20;
+						while (nTextOffset < nLength && pData[nTextOffset] != 0) nTextOffset++;
+						if (nTextOffset < nLength) nTextOffset++; // skip langTag NUL
+						while (nTextOffset < nLength && pData[nTextOffset] != 0) nTextOffset++;
+						if (nTextOffset < nLength) nTextOffset++; // skip translatedKeyword NUL
+						if (nTextOffset < nLength) {
+							std::string sXmp((const char*)(pData + nTextOffset), nLength - nTextOffset);
+							int nXmpRemoved = CoreUtils::StripXmpGps(sXmp);
+							if (nXmpRemoved > 0) {
+								nRemoved += nXmpRemoved;
+								size_t nNewLen = nTextOffset + sXmp.size();
+								unsigned char lenBytes[4] = {
+									(unsigned char)(nNewLen >> 24), (unsigned char)(nNewLen >> 16),
+									(unsigned char)(nNewLen >> 8), (unsigned char)nNewLen
+								};
+								std::vector<unsigned char> chunkBody;
+								chunkBody.reserve(4 + nNewLen);
+								chunkBody.insert(chunkBody.end(), pType, pType + 4);
+								chunkBody.insert(chunkBody.end(), pData, pData + nTextOffset);
+								chunkBody.insert(chunkBody.end(), (const unsigned char*)sXmp.data(), (const unsigned char*)sXmp.data() + sXmp.size());
+								unsigned nCrc = Crc32(chunkBody.data(), chunkBody.size()) ^ 0xFFFFFFFF;
+								unsigned char crcBytes[4] = {
+									(unsigned char)(nCrc >> 24), (unsigned char)(nCrc >> 16),
+									(unsigned char)(nCrc >> 8), (unsigned char)nCrc
+								};
+								result.insert(result.end(), (char*)lenBytes, (char*)lenBytes + 4);
+								result.insert(result.end(), (char*)chunkBody.data(), (char*)chunkBody.data() + chunkBody.size());
+								result.insert(result.end(), (char*)crcBytes, (char*)crcBytes + 4);
+								bRebuiltChunk = true;
+							}
+						}
+					}
+				}
 			} else if (memcmp(pType, "eXIf", 4) == 0) {
 				int nGps = StripGps(pData, nLength);
 				if (nGps > 0) {
@@ -1132,30 +1106,57 @@ static int RemoveEmbeddedLocation(LPCTSTR sFileName) {
 					pCrc[2] = (unsigned char)(nCrc >> 8); pCrc[3] = (unsigned char)nCrc;
 				}
 			}
-			if (!bSkip) result.insert(result.end(), data.begin() + nChunk, data.begin() + nChunk + 12 + nLength);
+			if (!bSkip && !bRebuiltChunk) result.insert(result.end(), data.begin() + nChunk, data.begin() + nChunk + 12 + nLength);
 			bool bEnd = memcmp(pType, "IEND", 4) == 0;
 			nChunk += 12 + nLength;
 			if (bEnd) break;
 		}
 		if (nChunk < n) result.insert(result.end(), data.begin() + nChunk, data.end());
-		if (nRemoved == 0) nRemoved = nRemovedTexts;
 		if (nRemoved == 0) return 0;
 		return WriteFileData(sFileName, result) ? nRemoved : -1;
 	}
 	if (memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WEBP", 4) == 0) {
+		std::vector<char> result(data.begin(), data.begin() + 12);
 		size_t nChunk = 12;
 		while (nChunk + 8 <= n) {
 			size_t nLength = d[nChunk + 4] | (d[nChunk + 5] << 8) | (d[nChunk + 6] << 16) | ((size_t)d[nChunk + 7] << 24);
+			size_t nPadded = nLength + (nLength & 1);
 			if (nLength > n - nChunk - 8) return -1;
+			size_t nNext = nChunk + 8 + min(nPadded, n - nChunk - 8);
 			if (memcmp(d + nChunk, "EXIF", 4) == 0) {
 				size_t nStart = nChunk + 8;
 				if (nLength >= 6 && memcmp(d + nStart, "Exif\0\0", 6) == 0) nStart += 6;
 				nRemoved += StripGps(d + nStart, nChunk + 8 + nLength - nStart);
+				result.insert(result.end(), data.begin() + nChunk, data.begin() + nNext);
+			} else if (memcmp(d + nChunk, "XMP ", 4) == 0) {
+				std::string sXmp((const char*)(d + nChunk + 8), nLength);
+				int nXmpRemoved = CoreUtils::StripXmpGps(sXmp);
+				if (nXmpRemoved > 0) {
+					nRemoved += nXmpRemoved;
+					unsigned int nNewLen = (unsigned int)sXmp.size();
+					result.insert(result.end(), "XMP ", "XMP " + 4);
+					char lenBytes[4] = {
+						(char)(nNewLen & 0xFF), (char)((nNewLen >> 8) & 0xFF),
+						(char)((nNewLen >> 16) & 0xFF), (char)((nNewLen >> 24) & 0xFF)
+					};
+					result.insert(result.end(), lenBytes, lenBytes + 4);
+					result.insert(result.end(), sXmp.begin(), sXmp.end());
+					if (nNewLen & 1) result.push_back(0);
+				} else {
+					result.insert(result.end(), data.begin() + nChunk, data.begin() + nNext);
+				}
+			} else {
+				result.insert(result.end(), data.begin() + nChunk, data.begin() + nNext);
 			}
-			nChunk += 8 + nLength + (nLength & 1);
+			nChunk = nNext;
 		}
 		if (nRemoved == 0) return 0;
-		return WriteFileData(sFileName, data) ? nRemoved : -1;
+		unsigned int nRiffSize = (unsigned int)(result.size() - 8);
+		result[4] = (char)(nRiffSize & 0xFF);
+		result[5] = (char)((nRiffSize >> 8) & 0xFF);
+		result[6] = (char)((nRiffSize >> 16) & 0xFF);
+		result[7] = (char)((nRiffSize >> 24) & 0xFF);
+		return WriteFileData(sFileName, result) ? nRemoved : -1;
 	}
 	return 0;
 }
@@ -1195,8 +1196,10 @@ int Remove(LPCTSTR sFileName, const std::vector<CEntry>& entries, bool bLocation
 		sError = CNLS::GetString(_T("The value could not be written to the file."));
 		return -1;
 	}
-	// the location in the EXIF block of PNG and WebP files, Windows can not remove it
-	bool bEmbeddedLocation = false;
+	// Also strip embedded EXIF/XMP GPS blocks of PNG and WebP files (Windows property handlers do not touch them)
+	LPCTSTR sExt = _tcsrchr(sFileName, _T('.'));
+	bool bPngOrWebp = sExt != NULL && (_tcsicmp(sExt, _T(".png")) == 0 || _tcsicmp(sExt, _T(".webp")) == 0);
+	bool bEmbeddedLocation = bPngOrWebp;
 	for (const CEntry& entry : entries) {
 		if (entry.Embedded && entry.Present && entry.Group == GROUP_LOCATION) bEmbeddedLocation = true;
 	}

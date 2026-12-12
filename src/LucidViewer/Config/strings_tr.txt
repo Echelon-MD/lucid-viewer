@@ -1325,3 +1325,52 @@ Save the changed keyboard shortcuts?	Değiştirilen klavye kısayolları kaydedi
 Drag over the text to copy it, double click copies a line, Ctrl+A selects all, Esc ends.	Kopyalamak için metnin üzerinden sürükleyin, çift tıklama satırı kopyalar, Ctrl+A tümünü seçer, Esc bitirir.
 %d words were copied to the clipboard.	%d sözcük panoya kopyalandı.
 Marks the text in the image, drag over it to copy it	Görseldeki metni işaretler, kopyalamak için üzerinden sürükleyin
+
+Command palette	Komut paleti
+Command palette...	Komut paleti...
+Type a command name...	Komut adı yazın...
+Combine into PDF...	PDF olarak birleştir...
+Combined %d images into PDF.	%d görsel tek PDF dosyasında birleştirildi.
+Recycle smaller copies	Küçük kopyaları çöpe taşı
+Move %d smaller duplicate photos (%.1f MB) to the recycle bin? The largest file in each group is kept.	%d adet daha küçük kopya fotoğraf (%.1f MB) geri dönüşüm kutusuna taşınsın mı? Her gruptaki en büyük dosya korunur.
+Blur	Bulanıklaştır
+Blur (hide an area)	Bulanıklaştır (bir alanı gizle)
+Hides an area with a smooth Gaussian blur, drag a rectangle	Bir alanı yumuşak Gauss bulanıklığıyla gizler, dikdörtgen sürükleyin
+Step (1,2,3)	Adım (1,2,3)
+Step number (1, 2, 3)	Adım numarası (1, 2, 3)
+Click on the image to place numbered step markers (1, 2, 3...)	Numaralı adım işaretleri (1, 2, 3...) yerleştirmek için görsele tıklayın
+Pin to screen (Ctrl+P)	Ekrana sabitle (Ctrl+P)
+Pinned screenshot	Sabitlenen ekran görüntüsü
+Reset zoom (100%)	Yakınlaştırmayı sıfırla (%100)
+Take screenshot (3 s delay)	Ekran görüntüsü al (3 sn gecikmeli)
+Take screenshot (5 s delay)	Ekran görüntüsü al (5 sn gecikmeli)
+Screenshot in %d s (Esc to cancel)	%d sn içinde ekran görüntüsü (İptal: Esc)
+Save frame	Kareyi kaydet
+The frame was saved.	Kare kaydedildi.
+Play / pause animation	Animasyonu oynat / duraklat
+Previous animation frame	Önceki animasyon karesi
+Next animation frame	Sonraki animasyon karesi
+Cycle animation speed	Animasyon hızını değiştir
+Save current frame as PNG...	Geçerli kareyi PNG olarak kaydet...
+Animation	Animasyon
+Sort	Sırala
+Shapes & drawing	Şekiller ve çizim
+Privacy & select	Gizlilik ve seçim
+Line	Çizgi
+Ellipse	Elips
+Filled rect	Dolu kutu
+Draw a straight line (Shift: 45°)	Düz çizgi çizer (Shift: 45°)
+Draw an arrow (Shift: 45°)	Ok çizer (Shift: 45°)
+Draw a rectangle (Shift: square)	Dikdörtgen çizer (Shift: kare)
+Draw an ellipse or circle (Shift: circle)	Elips veya daire çizer (Shift: daire)
+Draw a filled rectangle (Shift: square)	Dolu dikdörtgen çizer (Shift: kare)
+Line (Shift: 45°)	Çizgi (Shift: 45°)
+Arrow (Shift: 45°)	Ok (Shift: 45°)
+Rectangle (Shift: square)	Dikdörtgen (Shift: kare)
+Ellipse / Circle (Shift: circle)	Elips / Daire (Shift: daire)
+Filled rectangle (Shift: square)	Dolu dikdörtgen (Shift: kare)
+Hold Shift for circle, square, or 45° line.	Daire, kare veya 45° çizgi için Shift tuşunu basılı tutun.
+Previous frame	Önceki kare
+Play / Pause	Oynat / Duraklat
+Next frame	Sonraki kare
+Playback speed	Oynatma hızı

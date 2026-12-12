@@ -111,8 +111,12 @@ private:
 	CImageLoadThread** m_pWorkThreads;
 	int m_nNumThread; // number of threads in m_pWorkThreads
 	int m_nNumBuffers;
+	unsigned long long m_nMaxCacheBytes;
 	int m_nCurrentTimeStamp;
 	EReadAheadDirection m_eOldDirection;
+
+	static unsigned long long EstimateImageBytes(const CJPEGImage* pImage);
+	unsigned long long TotalCachedBytes() const;
 
 	bool WaitForAsyncRequest(int nHandle, int nMessage);
 	void GetLoadedImageFromWorkThread(CImageRequest* pRequest);

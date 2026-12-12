@@ -4,6 +4,7 @@
 #include "NLS.h"
 #include "DarkUI.h"
 #include "ScreenCapture.h"
+#include "ShellThumbnails.h"
 #include <gdiplus.h>
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -18,20 +19,6 @@
 #pragma comment(lib, "shlwapi.lib")
 
 using namespace Gdiplus;
-
-// The project targets an old _WIN32_IE, the thumbnail interface of Windows Vista is declared here
-MIDL_INTERFACE("bcc18b79-ba16-442f-80c4-8a59c30c463b")
-IStartScreenImageFactory : public IUnknown {
-public:
-	virtual HRESULT STDMETHODCALLTYPE GetImage(SIZE size, int nFlags, HBITMAP* phBitmap) = 0;
-};
-static const int IMAGE_FACTORY_BIGGERSIZEOK = 0x1;
-
-static HRESULT CreateShellItem(LPCWSTR sPath, REFIID riid, void** ppv) {
-	typedef HRESULT (STDAPICALLTYPE *CreateItemFn)(PCWSTR, IBindCtx*, REFIID, void**);
-	static CreateItemFn createItem = (CreateItemFn)::GetProcAddress(::GetModuleHandle(_T("shell32.dll")), "SHCreateItemFromParsingName");
-	return createItem != NULL ? createItem(sPath, NULL, riid, ppv) : E_NOTIMPL;
-}
 
 ///////////////////////////////////////////////////////////////////////////////////
 // Lists
@@ -182,58 +169,8 @@ struct CStartScreen::CThumbnails {
 	CThumbnails() : Cancel(false) {}
 };
 
-// Copy of the shell bitmap, always top-down (GetDIBits with a negative height): the row order of the
-// shell bitmaps is not reliable. Stored premultiplied, the fastest format for drawing with GDI+.
-static std::shared_ptr<Bitmap> ToBitmap(HBITMAP hBitmap) {
-	BITMAP info;
-	if (::GetObject(hBitmap, sizeof(info), &info) == 0 || info.bmWidth <= 0 || info.bmHeight <= 0) return NULL;
-	int nWidth = info.bmWidth, nHeight = abs(info.bmHeight);
-	BITMAPINFO bmi = { 0 };
-	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-	bmi.bmiHeader.biWidth = nWidth;
-	bmi.bmiHeader.biHeight = -nHeight;
-	bmi.bmiHeader.biPlanes = 1;
-	bmi.bmiHeader.biBitCount = 32;
-	bmi.bmiHeader.biCompression = BI_RGB;
-	std::vector<BYTE> pixels((size_t)nWidth * nHeight * 4);
-	HDC hDC = ::GetDC(NULL);
-	int nLines = ::GetDIBits(hDC, hBitmap, 0, nHeight, &pixels[0], &bmi, DIB_RGB_COLORS);
-	::ReleaseDC(NULL, hDC);
-	if (nLines != nHeight) return NULL;
-	bool bAlpha = false;
-	for (size_t i = 3; i < pixels.size(); i += 4) {
-		if (pixels[i] != 0) { bAlpha = true; break; }
-	}
-	if (!bAlpha) {
-		for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255; // photos: no alpha channel
-	}
-	std::shared_ptr<Bitmap> pBitmap(new Bitmap(nWidth, nHeight, PixelFormat32bppPARGB));
-	BitmapData data;
-	Rect rect(0, 0, nWidth, nHeight);
-	if (pBitmap->LockBits(&rect, ImageLockModeWrite, PixelFormat32bppPARGB, &data) != Ok) return NULL;
-	for (int y = 0; y < nHeight; y++) {
-		memcpy((BYTE*)data.Scan0 + (size_t)y * data.Stride, &pixels[(size_t)y * nWidth * 4], (size_t)nWidth * 4);
-	}
-	pBitmap->UnlockBits(&data);
-	return pBitmap;
-}
-
-static const int IMAGE_FACTORY_INCACHEONLY = 0x10;
-
 static std::shared_ptr<Bitmap> GetThumbnail(const CString& sPath, int nSize, bool bCacheOnly) {
-	std::shared_ptr<Bitmap> pBitmap;
-	IStartScreenImageFactory* pFactory = NULL;
-	if (SUCCEEDED(CreateShellItem(sPath, __uuidof(IStartScreenImageFactory), (void**)&pFactory))) {
-		HBITMAP hBitmap = NULL;
-		SIZE size = { nSize, nSize };
-		int nFlags = IMAGE_FACTORY_BIGGERSIZEOK | (bCacheOnly ? IMAGE_FACTORY_INCACHEONLY : 0);
-		if (SUCCEEDED(pFactory->GetImage(size, nFlags, &hBitmap)) && hBitmap != NULL) {
-			pBitmap = ToBitmap(hBitmap);
-			::DeleteObject(hBitmap);
-		}
-		pFactory->Release();
-	}
-	return pBitmap;
+	return ShellThumbnails::LoadThumbnail(sPath, nSize, bCacheOnly);
 }
 
 void CStartScreen::LoadThumbnails() {

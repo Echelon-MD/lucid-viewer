@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <unknwn.h>
+#include <algorithm>
 #include <thread>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -9,6 +10,8 @@
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Media.Ocr.h>
 #include <winrt/Windows.Storage.Streams.h>
+#define COREUTILS_NO_ATL
+#include "CoreUtils.h"
 #include "Ocr.h"
 
 #pragma comment(lib, "windowsapp")
@@ -57,6 +60,10 @@ namespace Ocr {
 	}
 
 	static bool Recognize(const void* pPixels, int nWidth, int nHeight, int nChannels, std::wstring& sText, std::vector<CWord>* pWords, std::wstring& sError) {
+		if (!CoreUtils::ValidateImageBuffer(pPixels, nWidth, nHeight, nChannels)) {
+			sError = L"Invalid image buffer.";
+			return false;
+		}
 		bool bSuccess = false;
 		// the asynchronous WinRT calls must not block the UI thread (STA), they run in a multithreaded apartment
 		std::thread worker([&]() {
@@ -67,12 +74,11 @@ namespace Ocr {
 					sError = L"No OCR language is installed in Windows.";
 				} else {
 					// the engine has a maximal image size, larger images are reduced by an integer factor
-					int nMaxDimension = (int)OcrEngine::MaxImageDimension();
-					int nStep = 1;
-					while (nWidth / nStep > nMaxDimension || nHeight / nStep > nMaxDimension) {
-						nStep++;
+					int nTargetWidth = 0, nTargetHeight = 0, nStep = 1;
+					if (!CoreUtils::ComputeOcrTargetSize(pPixels, nWidth, nHeight, nChannels, (int)OcrEngine::MaxImageDimension(), nTargetWidth, nTargetHeight, nStep)) {
+						sError = L"Invalid image buffer.";
+						return;
 					}
-					int nTargetWidth = nWidth / nStep, nTargetHeight = nHeight / nStep;
 					int nSourceStride = (nChannels == 4) ? nWidth * 4 : ((nWidth * 3 + 3) & ~3);
 					winrt::Windows::Storage::Streams::Buffer buffer((uint32_t)nTargetWidth * nTargetHeight * 4);
 					buffer.Length(buffer.Capacity());

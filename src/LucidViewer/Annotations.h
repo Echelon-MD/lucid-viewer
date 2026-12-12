@@ -10,7 +10,7 @@ namespace Gdiplus { class Graphics; }
 class CAnnotations
 {
 public:
-	enum ETool { TOOL_NONE, TOOL_PEN, TOOL_HIGHLIGHTER, TOOL_RECTANGLE, TOOL_ARROW, TOOL_TEXT, TOOL_REMOVE_COLOR, TOOL_PIXELATE, TOOL_SELECT };
+	enum ETool { TOOL_NONE, TOOL_PEN, TOOL_HIGHLIGHTER, TOOL_RECTANGLE, TOOL_ELLIPSE, TOOL_LINE, TOOL_FILLED_RECT, TOOL_ARROW, TOOL_TEXT, TOOL_REMOVE_COLOR, TOOL_PIXELATE, TOOL_BLUR, TOOL_STEP, TOOL_SELECT };
 
 	CAnnotations();
 
@@ -26,9 +26,10 @@ public:
 
 	// Mouse input in image coordinates, dZoom is screen pixels per image pixel
 	void BeginShape(float fX, float fY, double dZoom);
-	void ContinueShape(float fX, float fY);
+	void ContinueShape(float fX, float fY, bool bConstrain = false);
 	void EndShape();
 	void AddText(float fX, float fY, double dZoom, LPCTSTR sText);
+	void AddStep(float fX, float fY, double dZoom);
 
 	void Undo();
 	void Clear();
@@ -49,16 +50,20 @@ public:
 	// Screen pixels per image pixel, for the size of the selection handles
 	void SetViewScale(float fScale) { m_fViewScale = max(0.0001f, fScale); }
 
-	// Pixelate tool: the rectangles hide what is below them with large blocks
+	// Pixelate & Blur tools: hide areas with large blocks or Gaussian-like blur
 	// Removes the last shape if it is a pixelate rectangle, returns its rectangle (image coordinates)
 	bool TakeLastPixelate(CRect& rect);
 	bool HasPixelate();
-	// Pixelates the rectangles into 32 bpp pixels whose origin is at (nOffsetX, nOffsetY) in image coordinates
+	// Removes the last shape if it is a blur rectangle, returns its rectangle (image coordinates)
+	bool TakeLastBlur(CRect& rect);
+	// Applies pixelate and blur rectangles into 32 bpp pixels whose origin is at (nOffsetX, nOffsetY) in image coordinates
 	void PixelateInto(void* pPixels, int nWidth, int nHeight, int nOffsetX, int nOffsetY);
 	// Block size of the pixelation for the given image size
 	static int GetPixelateBlockSize(int nImageWidth, int nImageHeight);
 	// Pixelates the rectangle of 32 bpp pixels (stride in pixels)
 	static void Pixelate(DWORD* pPixels, int nWidth, int nHeight, int nStride, CRect rect, int nBlock);
+	// Blurs the rectangle of 32 bpp pixels (3-pass separable box blur approximating Gaussian)
+	static void Blur(DWORD* pPixels, int nWidth, int nHeight, int nStride, CRect rect, int nRadius);
 
 	// Paints all shapes. The graphics transformation must map image coordinates to the target.
 	void Render(Gdiplus::Graphics& graphics);
@@ -99,6 +104,7 @@ private:
 	bool m_bDrawing;
 	std::vector<CShape> m_shapes;
 	int m_nNextGroup;
+	int m_nNextStep;
 	std::vector<int> m_selection; // indices into m_shapes
 	int m_nTransformHandle;
 	float m_fStartX, m_fStartY, m_fStartLeft, m_fStartTop, m_fStartRight, m_fStartBottom;

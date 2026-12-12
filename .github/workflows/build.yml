@@ -43,6 +43,12 @@ jobs:
           & .\tests\UnitTests\bin\UnitTests.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Corrupt-file and converter smoke tests
+        shell: pwsh
+        run: |
+          & .\tests\FuzzTests\run_corrupt_tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Version
         id: version
         shell: pwsh

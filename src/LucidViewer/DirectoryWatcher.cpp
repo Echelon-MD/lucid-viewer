@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "DirectoryWatcher.h"
+#include "CoreUtils.h"
 #include "MessageDef.h"
 #include <process.h>
 
@@ -9,8 +10,8 @@
 
 static BOOL GetLastModificationTime(LPCTSTR fileName, FILETIME & lastModificationTime)
 {
-	HANDLE hFile = ::CreateFile(fileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-	if (hFile != NULL) {
+	HANDLE hFile = ::CreateFile(fileName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (hFile != INVALID_HANDLE_VALUE) {
 		BOOL bSuccess;
 		bSuccess = ::GetFileTime(hFile, NULL, NULL, &lastModificationTime);
 		::CloseHandle(hFile);
@@ -24,7 +25,7 @@ static BOOL GetLastModificationTime(LPCTSTR fileName, FILETIME & lastModificatio
 /////////////////////////////////////////////////////////////////////////////////////////////
 
 CDirectoryWatcher::CDirectoryWatcher(HWND hTargetWindow)
-	: m_lock{ 0 }
+	: m_lock{ 0 }, m_bTerminate(false)
 {
 	m_hTargetWindow = hTargetWindow;
 	::InitializeCriticalSection(&m_lock);
@@ -32,7 +33,7 @@ CDirectoryWatcher::CDirectoryWatcher(HWND hTargetWindow)
 	m_newDirectoryEvent = ::CreateEvent(0, TRUE, FALSE, NULL);
 	m_bModificationTimeValid = FALSE;
 
-	m_hThread = (HANDLE)_beginthread(ThreadFunc, 0, this);
+	m_hThread = (HANDLE)_beginthreadex(NULL, 0, ThreadFunc, this, 0, NULL);
 }
 
 CDirectoryWatcher::~CDirectoryWatcher(void) {
@@ -46,24 +47,14 @@ void CDirectoryWatcher::Terminate() {
 	m_bTerminate = true;
 	if (m_hThread != NULL) {
 		::SetEvent(m_terminateEvent);
-		::WaitForSingleObject(m_hThread, 1000);
+		::WaitForSingleObject(m_hThread, 2000);
+		::CloseHandle(m_hThread);
 		m_hThread = NULL;
 	}
 }
 
 void CDirectoryWatcher::Abort() {
-	try {
-		if (m_hThread != NULL) {
-			::SetEvent(m_terminateEvent);
-			if (WAIT_TIMEOUT == ::WaitForSingleObject(m_hThread, 100)) {
-				::TerminateThread(m_hThread, 1);
-				::WaitForSingleObject(m_hThread, 100);
-			}
-			m_hThread = NULL;
-		}
-	} catch (...) {
-		// do not crash
-	}
+	Terminate();
 }
 
 void CDirectoryWatcher::SetCurrentFile(LPCTSTR fileName)
@@ -101,30 +92,33 @@ void CDirectoryWatcher::SetCurrentDirectory(LPCTSTR directoryName)
 // Private
 /////////////////////////////////////////////////////////////////////////////////////////////
 
-void CDirectoryWatcher::ThreadFunc(void* arg) {
+unsigned __stdcall CDirectoryWatcher::ThreadFunc(void* arg) {
 
 	CDirectoryWatcher* thisPtr = (CDirectoryWatcher*) arg;
 	bool bTerminate = false;
 	bool bSetupNewDirectory = true;
-	HANDLE waitHandles[4]{ 0 };
+	HANDLE waitHandles[4]{ NULL, NULL, NULL, NULL };
+	int numHandles = 2;
 	do {
 		waitHandles[0] = thisPtr->m_terminateEvent;
 		waitHandles[1] = thisPtr->m_newDirectoryEvent;
-		int numHandles = bSetupNewDirectory ? 2 : 4;
 
-		::EnterCriticalSection(&thisPtr->m_lock);
-		if (bSetupNewDirectory && !thisPtr->m_sCurrentDirectory.IsEmpty()) {
-			waitHandles[2] = ::FindFirstChangeNotification(thisPtr->m_sCurrentDirectory, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
-			if (waitHandles[2] != NULL && waitHandles[2] != INVALID_HANDLE_VALUE)
-			{
-				numHandles++;
-				waitHandles[3] = ::FindFirstChangeNotification(thisPtr->m_sCurrentDirectory, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
-				if (waitHandles[3] != NULL && waitHandles[3] != INVALID_HANDLE_VALUE) {
-					numHandles++;
+		if (bSetupNewDirectory) {
+			::EnterCriticalSection(&thisPtr->m_lock);
+			if (!thisPtr->m_sCurrentDirectory.IsEmpty()) {
+				waitHandles[2] = ::FindFirstChangeNotification(thisPtr->m_sCurrentDirectory, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
+				if (waitHandles[2] != NULL && waitHandles[2] != INVALID_HANDLE_VALUE) {
+					waitHandles[3] = ::FindFirstChangeNotification(thisPtr->m_sCurrentDirectory, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
+					if (waitHandles[3] == INVALID_HANDLE_VALUE) waitHandles[3] = NULL;
+				} else {
+					waitHandles[2] = NULL;
+					waitHandles[3] = NULL;
 				}
 			}
+			::LeaveCriticalSection(&thisPtr->m_lock);
+			numHandles = CoreUtils::ComputeWaitHandleCount(waitHandles[2], waitHandles[3]);
+			bSetupNewDirectory = false;
 		}
-		::LeaveCriticalSection(&thisPtr->m_lock);
 
 		// wait for events on file system or wakeup event
 		DWORD waitStatus = ::WaitForMultipleObjects(numHandles, waitHandles, FALSE, INFINITE);
@@ -194,5 +188,5 @@ void CDirectoryWatcher::ThreadFunc(void* arg) {
 		}
 	} while (!bTerminate);
 
-	_endthread();
+	return 0;
 }

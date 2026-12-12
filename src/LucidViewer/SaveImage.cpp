@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "SaveImage.h"
+#include "Converter.h"
 #include "JPEGImage.h"
 #include "BasicProcessing.h"
 #include "Helpers.h"
@@ -682,4 +683,105 @@ bool CSaveImage::SaveImageAsPDF(LPCTSTR sFileName, CJPEGImage * pImage, const CI
 	pdf += buff;
 
 	return WriteBufferToFile(sFileName, pdf.data(), pdf.size());
+}
+
+int CSaveImage::SaveImagesAsPDF(LPCTSTR sFileName, const std::vector<CString>& files) {
+	if (files.empty()) return 0;
+
+	struct CPdfPage {
+		int Width;
+		int Height;
+		std::string Jpeg;
+	};
+
+	CImageProcessingParams neutralParams(0.0, 1.0, 1.0, 0.0, 0.0, 0.5, 0.5, 0.25, 0.5, 0.0, 0.0, 0.0);
+	EProcessingFlags eFlags = (EProcessingFlags)PFLAG_HighQualityResampling;
+	int nQuality = GetQuality(CSettingsProvider::This().JPEGSaveQuality());
+
+	std::vector<CPdfPage> pages;
+	pages.reserve(files.size());
+	for (const CString& sFile : files) {
+		CJPEGImage* pImage = Converter::LoadImage(sFile);
+		if (pImage == NULL) continue;
+		CSize targetSize = pImage->OrigSize();
+		pImage->EnableDimming(false);
+		char* pDIB24bpp = GetScaledDIB24bpp(pImage, neutralParams, eFlags, targetSize);
+		pImage->EnableDimming(true);
+		delete pImage;
+		if (pDIB24bpp == NULL) continue;
+
+		int nJPEGStreamLen = 0;
+		bool bOutOfMemory = false;
+		unsigned char* pJPEG = (unsigned char*)TurboJpeg::Compress(pDIB24bpp, targetSize.cx, targetSize.cy, nJPEGStreamLen, bOutOfMemory, nQuality);
+		delete[] pDIB24bpp;
+		if (pJPEG == NULL || nJPEGStreamLen <= 0) {
+			if (pJPEG != NULL) TurboJpeg::Free(pJPEG);
+			continue;
+		}
+		CPdfPage page;
+		page.Width = targetSize.cx;
+		page.Height = targetSize.cy;
+		page.Jpeg.assign((const char*)pJPEG, (size_t)nJPEGStreamLen);
+		TurboJpeg::Free(pJPEG);
+		pages.push_back(std::move(page));
+	}
+	if (pages.empty()) return 0;
+
+	std::string pdf;
+	std::vector<size_t> offsets;
+	char buff[512];
+	pdf += "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
+
+	// Object 1: Catalog
+	offsets.push_back(pdf.size());
+	pdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+
+	// Object 2: Pages (each page uses 3 objects: Page=3+3i, Image=4+3i, Content=5+3i)
+	offsets.push_back(pdf.size());
+	pdf += "2 0 obj\n<< /Type /Pages /Kids [";
+	for (size_t i = 0; i < pages.size(); i++) {
+		sprintf_s(buff, sizeof(buff), "%s%zu 0 R", i > 0 ? " " : "", 3 + 3 * i);
+		pdf += buff;
+	}
+	sprintf_s(buff, sizeof(buff), "] /Count %zu >>\nendobj\n", pages.size());
+	pdf += buff;
+
+	for (size_t i = 0; i < pages.size(); i++) {
+		const CPdfPage& page = pages[i];
+		size_t nPageObj = 3 + 3 * i;
+		size_t nImgObj = 4 + 3 * i;
+		size_t nContentObj = 5 + 3 * i;
+		double dPageWidth = page.Width * 72.0 / 96.0;
+		double dPageHeight = page.Height * 72.0 / 96.0;
+
+		offsets.push_back(pdf.size());
+		sprintf_s(buff, sizeof(buff), "%zu 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 %zu 0 R >> >> /Contents %zu 0 R >>\nendobj\n",
+			nPageObj, dPageWidth, dPageHeight, nImgObj, nContentObj);
+		pdf += buff;
+
+		offsets.push_back(pdf.size());
+		sprintf_s(buff, sizeof(buff), "%zu 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %zu >>\nstream\n",
+			nImgObj, page.Width, page.Height, page.Jpeg.size());
+		pdf += buff;
+		pdf.append(page.Jpeg);
+		pdf += "\nendstream\nendobj\n";
+
+		char content[128];
+		int nContentLen = sprintf_s(content, sizeof(content), "q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q", dPageWidth, dPageHeight);
+		offsets.push_back(pdf.size());
+		sprintf_s(buff, sizeof(buff), "%zu 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", nContentObj, nContentLen, content);
+		pdf += buff;
+	}
+
+	size_t nXRefOffset = pdf.size();
+	sprintf_s(buff, sizeof(buff), "xref\n0 %zu\n0000000000 65535 f \n", offsets.size() + 1);
+	pdf += buff;
+	for (size_t offset : offsets) {
+		sprintf_s(buff, sizeof(buff), "%010zu 00000 n \n", offset);
+		pdf += buff;
+	}
+	sprintf_s(buff, sizeof(buff), "trailer\n<< /Size %zu /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", offsets.size() + 1, nXRefOffset);
+	pdf += buff;
+
+	return WriteBufferToFile(sFileName, pdf.data(), pdf.size()) ? (int)pages.size() : 0;
 }

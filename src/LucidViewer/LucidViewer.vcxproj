@@ -402,6 +402,8 @@
     <ClCompile Include="StartScreen.cpp" />
     <ClCompile Include="UpdateCheck.cpp" />
     <ClCompile Include="FolderGrid.cpp" />
+    <ClCompile Include="ShellThumbnails.cpp" />
+    <ClCompile Include="CommandPalette.cpp" />
     <ClCompile Include="CompareWindow.cpp" />
     <ClCompile Include="ScreenCapture.cpp" />
     <ClCompile Include="SettingsEditor.cpp" />
@@ -521,6 +523,9 @@
     <ClInclude Include="Share.h" />
     <ClInclude Include="UpdateCheck.h" />
     <ClInclude Include="FolderGrid.h" />
+    <ClInclude Include="CoreUtils.h" />
+    <ClInclude Include="ShellThumbnails.h" />
+    <ClInclude Include="CommandPalette.h" />
     <ClInclude Include="CompareWindow.h" />
     <ClInclude Include="BackgroundRemoval.h" />
     <ClInclude Include="dcraw_mod.h" />

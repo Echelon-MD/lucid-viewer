@@ -1306,3 +1306,52 @@ Save the changed keyboard shortcuts?
 Drag over the text to copy it, double click copies a line, Ctrl+A selects all, Esc ends.	
 %d words were copied to the clipboard.	
 Marks the text in the image, drag over it to copy it	
+
+Command palette	
+Command palette...	
+Type a command name...	
+Combine into PDF...	
+Combined %d images into PDF.	
+Recycle smaller copies	
+Move %d smaller duplicate photos (%.1f MB) to the recycle bin? The largest file in each group is kept.	
+Blur	
+Blur (hide an area)	
+Hides an area with a smooth Gaussian blur, drag a rectangle	
+Step (1,2,3)	
+Step number (1, 2, 3)	
+Click on the image to place numbered step markers (1, 2, 3...)	
+Pin to screen (Ctrl+P)	
+Pinned screenshot	
+Reset zoom (100%)	
+Take screenshot (3 s delay)	
+Take screenshot (5 s delay)	
+Screenshot in %d s (Esc to cancel)	
+Save frame	
+The frame was saved.	
+Play / pause animation	
+Previous animation frame	
+Next animation frame	
+Cycle animation speed	
+Save current frame as PNG...	
+Animation	
+Sort	
+Shapes & drawing	
+Privacy & select	
+Line	
+Ellipse	
+Filled rect	
+Draw a straight line (Shift: 45°)	
+Draw an arrow (Shift: 45°)	
+Draw a rectangle (Shift: square)	
+Draw an ellipse or circle (Shift: circle)	
+Draw a filled rectangle (Shift: square)	
+Line (Shift: 45°)	
+Arrow (Shift: 45°)	
+Rectangle (Shift: square)	
+Ellipse / Circle (Shift: circle)	
+Filled rectangle (Shift: square)	
+Hold Shift for circle, square, or 45° line.	
+Previous frame	
+Play / Pause	
+Next frame	
+Playback speed	

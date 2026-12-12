@@ -121,7 +121,7 @@ private:
 	};
 
 	struct CColors {
-		COLORREF Background, PanelBackground, Border, Text, DimText, Hover, Pressed, Checked, Accent;
+		COLORREF Background, PanelBackground, ButtonBackground, Border, Text, DimText, Hover, Pressed, Checked, Accent;
 	};
 
 	CMainDlg* m_pMainDlg;
@@ -136,6 +136,10 @@ private:
 	bool m_bHasIconFont;
 	int m_nHoverItem, m_nPressedItem; // toolbar items
 	int m_nHoverSide; // index into m_sideHits
+	int m_nHoverAnim; // index into m_animButtons, -1 if none
+	int m_nHoverFilmstrip; // index into m_filmstripCells, -1 if none, -2 prev, -3 next
+	CString m_sCachedSizeFile;
+	__int64 m_nCachedFileSize;
 	bool m_bTrackingMouse;
 	CString m_sMessage; // temporary status bar message
 	int m_nSideScroll; // scroll position of the side panel content in pixels
@@ -156,6 +160,10 @@ private:
 	int m_nFilmstripScrolledAt; // index of the current image when the user scrolled
 	int m_nFilmstripVisible, m_nFilmstripCount;
 	CRect m_filmstripPrevRect, m_filmstripNextRect; // buttons for scrolling, empty if not shown
+	struct CAnimButton { CRect Rect; int Command; LPCTSTR Tooltip; };
+	std::vector<CAnimButton> m_animButtons; // clickable animation controls in status bar
+	int FindAnimButton(CPoint ptWindow);
+	int FindFilmstripHit(CPoint ptWindow);
 	void ScrollFilmstrip(int nCells);
 	// smooth scrolling: the shown position (first thumbnail, with fraction) moves to the target
 	double m_dFilmstripPos;

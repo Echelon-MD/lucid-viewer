@@ -12,8 +12,8 @@ namespace ScreenCapture {
 	// Runs the screenshot tool as given on the command line, returns the exit code
 	int RunCommandLine(LPCTSTR sCommandLine);
 
-	// Starts the screenshot tool in a new process (from the viewer)
-	void Start(EMode eMode);
+	// Starts the screenshot tool in a new process (from the viewer), optionally after nDelaySeconds
+	void Start(EMode eMode, int nDelaySeconds = 0);
 	void StartTray();
 
 	// Folder of the saved screenshots (setting ScreenshotFolder, else Pictures\Screenshots)
