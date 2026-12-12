@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.1.3 (2026-12-12)
+## 1.1.4 (2026-12-13)
+
+There is no release 1.1.3, its ARM64 build failed.
 
 ### Fixed
 - **Next image after rating**: with the default sorting by modification date, a photo rated with <kbd>1</kbd> to
