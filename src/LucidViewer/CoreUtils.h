@@ -420,4 +420,72 @@ namespace CoreUtils {
 		if (n > 255) n = 255;
 		return (uint8_t)n;
 	}
+
+	// -------------------------------------------------------------------------
+	// 10. UI theme color math & layout clamping (shared with DarkUI & WindowChrome)
+	// -------------------------------------------------------------------------
+	inline void BlendColorRgb(uint8_t r1, uint8_t g1, uint8_t b1,
+		uint8_t r2, uint8_t g2, uint8_t b2, float t,
+		uint8_t& outR, uint8_t& outG, uint8_t& outB) {
+		if (t < 0.0f) t = 0.0f;
+		if (t > 1.0f) t = 1.0f;
+		outR = (uint8_t)(r1 + (r2 - r1) * t + 0.5f);
+		outG = (uint8_t)(g1 + (g2 - g1) * t + 0.5f);
+		outB = (uint8_t)(b1 + (b2 - b1) * t + 0.5f);
+	}
+
+	inline float RelativeLuminance(uint8_t r, uint8_t g, uint8_t b) {
+		auto ToLin = [](uint8_t c) -> float {
+			float s = c / 255.0f;
+			return (s <= 0.03928f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+		};
+		return 0.2126f * ToLin(r) + 0.7152f * ToLin(g) + 0.0722f * ToLin(b);
+	}
+
+	inline float ContrastRatio(uint8_t r1, uint8_t g1, uint8_t b1, uint8_t r2, uint8_t g2, uint8_t b2) {
+		float l1 = RelativeLuminance(r1, g1, b1);
+		float l2 = RelativeLuminance(r2, g2, b2);
+		float hi = (std::max)(l1, l2);
+		float lo = (std::min)(l1, l2);
+		return (hi + 0.05f) / (lo + 0.05f);
+	}
+
+	// Adjusts an arbitrary Windows system accent color so it maintains readable contrast on dark or light surfaces
+	inline void EnsureAccentContrast(uint8_t r, uint8_t g, uint8_t b, bool bDarkBg,
+		uint8_t& outR, uint8_t& outG, uint8_t& outB) {
+		outR = r; outG = g; outB = b;
+		uint8_t bgR = bDarkBg ? 26 : 246;
+		uint8_t bgG = bDarkBg ? 26 : 246;
+		uint8_t bgB = bDarkBg ? 29 : 248;
+		uint8_t tgtR = bDarkBg ? 255 : 0;
+		uint8_t tgtG = bDarkBg ? 255 : 0;
+		uint8_t tgtB = bDarkBg ? 255 : 0;
+		for (int i = 0; i < 16; i++) {
+			if (ContrastRatio(outR, outG, outB, bgR, bgG, bgB) >= 4.2f) break;
+			BlendColorRgb(outR, outG, outB, tgtR, tgtG, tgtB, 0.14f, outR, outG, outB);
+		}
+	}
+
+	inline int ClampSidePanelWidth(int nRequested, int nWindowWidth,
+		int nMinWidth = 180, int nMaxWidth = 560, int nMinImageArea = 160) {
+		int nUpper = (std::min)(nMaxWidth, (std::max)(nMinWidth, nWindowWidth - nMinImageArea));
+		if (nRequested < nMinWidth) return nMinWidth;
+		if (nRequested > nUpper) return nUpper;
+		return nRequested;
+	}
+
+	// Accumulates fractional Precision Touchpad wheel deltas until reaching one full detent.
+	// Resets accumulator cleanly when scroll direction reverses. Returns step count (-N, 0, or +N).
+	inline int AccumulateWheelStep(int& nAccum, int nDelta, int nThreshold = 120) {
+		if (nDelta == 0 || nThreshold <= 0) return 0;
+		if ((nAccum > 0 && nDelta < 0) || (nAccum < 0 && nDelta > 0)) {
+			nAccum = 0;
+		}
+		nAccum += nDelta;
+		int nSteps = nAccum / nThreshold;
+		if (nSteps != 0) {
+			nAccum -= nSteps * nThreshold;
+		}
+		return nSteps;
+	}
 }

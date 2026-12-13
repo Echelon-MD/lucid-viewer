@@ -8,9 +8,51 @@
 #include "KeyMap.h"
 #include "resource.h"
 
-#define NAV_PANEL_HEIGHT 32
-#define NAV_PANEL_BORDER 6
+#define NAV_PANEL_HEIGHT 36
+#define NAV_PANEL_BORDER 7
 #define NAV_PANEL_GAP 5
+
+static bool DrawModernHudGlyph(CDC& dc, const CRect& rect, wchar_t ch) {
+	if (CSettingsProvider::This().ClassicUI()) return false;
+	static int s_nFontInit = 0; // 0 = unknown, 1 = Fluent, 2 = MDL2, -1 = none
+	static LPCTSTR s_face = NULL;
+	if (s_nFontInit == 0) {
+		auto HasFace = [](LPCTSTR face) {
+			LOGFONT lf{ 0 };
+			lf.lfCharSet = DEFAULT_CHARSET;
+			_tcscpy_s(lf.lfFaceName, LF_FACESIZE, face);
+			bool found = false;
+			HDC hScreen = ::GetDC(NULL);
+			::EnumFontFamiliesEx(hScreen, &lf, [](const LOGFONT*, const TEXTMETRIC*, DWORD, LPARAM lp) -> int { *(bool*)lp = true; return 0; }, (LPARAM)&found, 0);
+			::ReleaseDC(NULL, hScreen);
+			return found;
+		};
+		if (HasFace(_T("Segoe Fluent Icons"))) { s_nFontInit = 1; s_face = _T("Segoe Fluent Icons"); }
+		else if (HasFace(_T("Segoe MDL2 Assets"))) { s_nFontInit = 2; s_face = _T("Segoe MDL2 Assets"); }
+		else { s_nFontInit = -1; }
+	}
+	if (s_nFontInit < 0) return false;
+	int nPx = max(11, (int)(min(rect.Width(), rect.Height()) * 0.56f + 0.5f));
+	static HFONT s_hFont = NULL;
+	static int s_nCachedPx = 0;
+	if (s_hFont == NULL || s_nCachedPx != nPx) {
+		if (s_hFont != NULL) ::DeleteObject(s_hFont);
+		LOGFONT lf{ 0 };
+		lf.lfHeight = -nPx;
+		lf.lfCharSet = DEFAULT_CHARSET;
+		lf.lfQuality = CLEARTYPE_QUALITY;
+		_tcscpy_s(lf.lfFaceName, LF_FACESIZE, s_face);
+		s_hFont = ::CreateFontIndirect(&lf);
+		s_nCachedPx = nPx;
+	}
+	if (s_hFont == NULL) return false;
+	HFONT hOld = dc.SelectFont(s_hFont);
+	wchar_t s[2] = { ch, 0 };
+	CRect r = rect;
+	dc.DrawText(s, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	dc.SelectFont(hOld);
+	return true;
+}
 
 /////////////////////////////////////////////////////////////////////////////////////////////
 // CNavigationPanel
@@ -141,6 +183,7 @@ void CNavigationPanel::SetScaledWidth(float fScale) {
 }
 
 void CNavigationPanel::PaintHomeBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE892)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 	
 	dc.MoveTo(r.left, r.top);
@@ -158,6 +201,7 @@ void CNavigationPanel::PaintHomeBtn(void* pContext, const CRect& rect, CDC& dc) 
 }
 
 void CNavigationPanel::PaintPrevBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE76B)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	int nGapX = (int)(r.Width()*0.2f);
@@ -174,6 +218,7 @@ void CNavigationPanel::PaintPrevBtn(void* pContext, const CRect& rect, CDC& dc) 
 }
 
 void CNavigationPanel::PaintNextBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE76C)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	int nGapX = (int)(r.Width()*0.2f);
@@ -190,6 +235,7 @@ void CNavigationPanel::PaintNextBtn(void* pContext, const CRect& rect, CDC& dc) 
 }
 
 void CNavigationPanel::PaintEndBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE893)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	int nW = r.Height() / 2;
@@ -207,6 +253,7 @@ void CNavigationPanel::PaintEndBtn(void* pContext, const CRect& rect, CDC& dc) {
 }
 
 void CNavigationPanel::PaintDeleteBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE74D)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	int size = r.right - r.left;
@@ -218,6 +265,7 @@ void CNavigationPanel::PaintDeleteBtn(void* pContext, const CRect& rect, CDC& dc
 }
 
 void CNavigationPanel::PaintZoomModeBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE8A3)) return;
 	CRect r = Helpers::InflateRect(rect, 0.25f);
 
 	int nW = (int)(r.Width() * 0.8f);
@@ -244,6 +292,7 @@ void CNavigationPanel::PaintZoomModeBtn(void* pContext, const CRect& rect, CDC& 
 }
 
 void CNavigationPanel::PaintZoomToFitBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE9A6)) return;
 	CRect r = Helpers::InflateRect(rect, 0.25f);
 
 	int nW = r.Width()/3;
@@ -283,6 +332,8 @@ void CNavigationPanel::PaintZoomFitToggleBtn(void* pContext, const CRect& rect, 
 }
 
 void CNavigationPanel::PaintWindowModeBtn(void* pContext, const CRect& rect, CDC& dc) {
+	CNavigationPanel* pNavPanel = (CNavigationPanel*)pContext;
+	if (DrawModernHudGlyph(dc, rect, (pNavPanel != NULL && *(pNavPanel->m_pFullScreenMode)) ? 0xE73F : 0xE740)) return;
 	CRect r = Helpers::InflateRect(rect, 0.25f);
 
 	dc.SelectStockBrush(HOLLOW_BRUSH);
@@ -293,6 +344,7 @@ void CNavigationPanel::PaintWindowModeBtn(void* pContext, const CRect& rect, CDC
 }
 
 void CNavigationPanel::PaintRotateCWBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE7AD)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	int nX = r.left + (int)(r.Width()*0.65f);
@@ -309,6 +361,7 @@ void CNavigationPanel::PaintRotateCWBtn(void* pContext, const CRect& rect, CDC& 
 }
 
 void CNavigationPanel::PaintRotateCCWBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE7A7)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	int nX = r.left + (int)(r.Width()*0.33f);
@@ -325,6 +378,7 @@ void CNavigationPanel::PaintRotateCCWBtn(void* pContext, const CRect& rect, CDC&
 }
 
 void CNavigationPanel::PaintFreeRotBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE7A6)) return;
 	CRect r = Helpers::InflateRect(rect, 0.32f);
 	r.OffsetRect(0, -1);
 
@@ -341,6 +395,7 @@ void CNavigationPanel::PaintFreeRotBtn(void* pContext, const CRect& rect, CDC& d
 }
 
 void CNavigationPanel::PaintPerspectiveBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE7A8)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	int nW = (int)(r.Width() * 0.15f);
@@ -353,6 +408,7 @@ void CNavigationPanel::PaintPerspectiveBtn(void* pContext, const CRect& rect, CD
 }
 
 void CNavigationPanel::PaintKeepParamsBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE718)) return;
 	CRect r = Helpers::InflateRect(rect, 0.25f);
 	int nX = (int)(r.Width()*0.28f);
 	int nY = r.bottom - (int)(r.Height()*0.25f);
@@ -367,6 +423,7 @@ void CNavigationPanel::PaintKeepParamsBtn(void* pContext, const CRect& rect, CDC
 }
 
 void CNavigationPanel::PaintLandscapeModeBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xEB9F)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 
 	CPoint p1(r.left-1, r.bottom);
@@ -384,6 +441,7 @@ void CNavigationPanel::PaintLandscapeModeBtn(void* pContext, const CRect& rect, 
 }
 
 void CNavigationPanel::PaintInfoBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernHudGlyph(dc, rect, 0xE946)) return;
 	CFont font;
 	font.CreatePointFont(min(rect.Width() * 6, 160), _T("Times New Roman"), dc, false, true);
 	HFONT oldFont = dc.SelectFont(font);

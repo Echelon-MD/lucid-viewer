@@ -1355,3 +1355,31 @@ Previous frame
 Play / Pause	
 Next frame	
 Playback speed	
+Main menu	
+Commands	
+Compact toolbar	
+Classic interface	
+Classic interface enabled.	
+Modern interface enabled.	
+Theme	
+System (Auto)	
+Dark	
+Light	
+Theme: System (Auto)	
+Theme: Dark	
+Theme: Light	
+Vivid	
+B&W	
+Warm	
+Cool	
+Preset: Vivid	
+Preset: B&W	
+Preset: Warm	
+Preset: Cool	
+Zoom level	
+Click to reset	
+Drag to resize panel (double click to reset)	
+selected	
+Pictures	
+Downloads	
+PDF	

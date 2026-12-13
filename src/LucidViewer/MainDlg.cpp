@@ -67,6 +67,9 @@
 #include "FolderGrid.h"
 #include "CommandPalette.h"
 #include "CompareWindow.h"
+#include "CoreUtils.h"
+#include "DarkUI.h"
+#include "UIGraphics.h"
 #include "TextUtils.h"
 #include <propkey.h>
 #include <propvarutil.h>
@@ -311,6 +314,12 @@ CMainDlg::CMainDlg(bool bForceFullScreen) {
 	m_bShowZoomFactor = false;
 	m_bSpanVirtualDesktop = false;
 	m_bPanMouseCursorSet = false;
+	m_nGestureStartDistance = 0;
+	m_dGestureStartZoom = 1.0;
+	m_ptGesturePanLast = CPoint(0, 0);
+	m_bGesturePanActive = false;
+	m_nWheelNavAccum = 0;
+	m_dwLastWheelTick = 0;
 	m_storedWindowPlacement.length = sizeof(WINDOWPLACEMENT);
 	m_nMonitor = 0;
 	m_monitorRect = CRect(0, 0, 0, 0);
@@ -531,15 +540,12 @@ LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 	StartupTrace::Mark("window sized");
 	m_bLockPaint = false;
 	m_isBeforeFileSelected = m_sStartupFile.IsEmpty();
-	if (CSettingsProvider::This().ShowStartScreen() && m_pChrome->IsEnabled()) {
+	if (CSettingsProvider::This().ShowStartScreen() && m_pChrome->IsEnabled() && m_sStartupFile.IsEmpty()) {
 		m_pStartScreen = new CStartScreen(m_hWnd);
 		m_pStartScreen->SetPinShortcut(m_pKeyMap->GetKeyStringForCommand(IDM_PIN_TO_START));
-		// opened with an image: the lists are read when the start screen is shown (Alt+Home), not at startup
-		if (m_sStartupFile.IsEmpty()) {
-			m_pStartScreen->Reload();
-		}
+		m_pStartScreen->Reload();
 		// without an image the window is small, the gallery gets a large window (it adapts to the image when one is opened)
-		if (m_sStartupFile.IsEmpty() && !m_bFullScreenMode && !IsZoomed()) {
+		if (!m_bFullScreenMode && !IsZoomed()) {
 			MONITORINFO monitorInfo = { sizeof(MONITORINFO) };
 			::GetMonitorInfo(::MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &monitorInfo);
 			CRect work(monitorInfo.rcWork), window;
@@ -607,12 +613,10 @@ LRESULT CMainDlg::OnPaint(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, B
 	this->GetClientRect(&m_clientRect);
 	if (IsFolderGridActive()) {
 		m_pFolderGrid->Paint(dc.m_hDC, m_clientRect);
-		m_pChrome->Paint();
 		return 0;
 	}
 	if (IsStartScreenActive()) {
 		m_pStartScreen->Paint(dc.m_hDC, m_clientRect);
-		m_pChrome->Paint();
 		return 0;
 	}
 	CRect imageProcessingArea = m_pImageProcPanelCtl->PanelRect();
@@ -753,7 +757,9 @@ LRESULT CMainDlg::OnPaint(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, B
 
 	// status bar and side panel show information about the image that may have changed
 	if (s_nTracedPaints < 3) { s_nTracedPaints++; StartupTrace::Mark(m_pCurrentImage != NULL ? "OnPaint end (image)" : "OnPaint end (no image)"); }
-	m_pChrome->Paint();
+	if (!m_bDoDragging && !m_bDraggingCompareSplit) {
+		m_pChrome->Paint();
+	}
 
 	return 0;
 }
@@ -805,19 +811,35 @@ void CMainDlg::PaintToDC(CDC& dc) {
 }
 
 void CMainDlg::BlendBlackRect(CDC & targetDC, CPanel& panel, float fBlendFactor) {
-	int nW = panel.PanelRect().Width(), nH = panel.PanelRect().Height();
+	CRect rc = panel.PanelRect();
+	int nW = rc.Width(), nH = rc.Height();
+	if (nW <= 0 || nH <= 0) return;
+	if (!CSettingsProvider::This().ClassicUI()) {
+		Gdiplus::Graphics g(targetDC.m_hDC);
+		g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+		BYTE alpha = (BYTE)min(238, max(190, (int)(fBlendFactor * 255.0f + 50.0f)));
+		const DarkUI::CPalette& pal = DarkUI::Colors();
+		COLORREF fill = DarkUI::IsDark() ? RGB(22, 22, 26) : RGB(28, 30, 36);
+		COLORREF border = UIGraphics::BlendColor(fill, pal.Text, DarkUI::IsDark() ? 0.22f : 0.0f);
+		if (!DarkUI::IsDark()) border = RGB(120, 126, 138);
+		float radius = min(12.0f * scale, min((float)nW, (float)nH) * 0.45f);
+		UIGraphics::FillRoundRect(g, rc, fill, radius, border, max(1.0f, scale), alpha, 110);
+		return;
+	}
 	CDC memDCPanel;
 	memDCPanel.CreateCompatibleDC(targetDC);
 	CBitmap bitmapPanel;
 	bitmapPanel.CreateCompatibleBitmap(targetDC, nW, nH);
-	memDCPanel.SelectBitmap(bitmapPanel);
+	HBITMAP hOldBmp = memDCPanel.SelectBitmap(bitmapPanel);
 	memDCPanel.FillSolidRect(0, 0, nW, nH, RGB(0, 0, 1)); // nVidia workaround: blending pure black has a bug
 	
 	BLENDFUNCTION blendFunc{ 0 };
 	blendFunc.BlendOp = AC_SRC_OVER;
 	blendFunc.SourceConstantAlpha = (unsigned char)(fBlendFactor*255 + 0.5f);
 	blendFunc.AlphaFormat = 0;
-	targetDC.AlphaBlend(panel.PanelRect().left, panel.PanelRect().top, nW, nH, memDCPanel, 0, 0, nW, nH, blendFunc);
+	targetDC.AlphaBlend(rc.left, rc.top, nW, nH, memDCPanel, 0, 0, nW, nH, blendFunc);
+	memDCPanel.SelectBitmap(hOldBmp);
 }
 
 void CMainDlg::DisplayErrors(CJPEGImage* pCurrentImage, const CRect& clientRect, CDC& dc) {
@@ -849,7 +871,27 @@ void CMainDlg::DisplayFileName(const CRect& imageProcessingArea, CDC& dc, double
 	if (m_bShowFileName && !IsStatusBarShown()) {
 		HelpersGUI::SelectDefaultFileNameFont(dc);
 		CString sFileName = Helpers::GetFileInfoString(CSettingsProvider::This().FileNameFormat(), m_pCurrentImage, m_pFileList, realizedZoom);
-		HelpersGUI::DrawTextBordered(dc, sFileName, CRect(HelpersGUI::ScaleToScreen(2) + imageProcessingArea.left, 0, imageProcessingArea.right, HelpersGUI::ScaleToScreen(30)), DT_LEFT); 
+		if (!CSettingsProvider::This().ClassicUI() && !sFileName.IsEmpty()) {
+			int nMargin = HelpersGUI::ScaleToScreen(12);
+			int nPadX = HelpersGUI::ScaleToScreen(12);
+			int nPadY = HelpersGUI::ScaleToScreen(5);
+			CRect measure(0, 0, max(100, imageProcessingArea.Width() - 2 * nMargin - 2 * nPadX), 0);
+			dc.DrawText(sFileName, sFileName.GetLength(), &measure, DT_CALCRECT | DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+			int nPillW = min(imageProcessingArea.Width() - 2 * nMargin, measure.Width() + 2 * nPadX);
+			int nPillH = measure.Height() + 2 * nPadY;
+			CRect pillRect(imageProcessingArea.left + nMargin, nMargin, imageProcessingArea.left + nMargin + nPillW, nMargin + nPillH);
+			{
+				Gdiplus::Graphics g(dc.m_hDC);
+				g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+				UIGraphics::FillRoundRect(g, pillRect, RGB(20, 20, 24), nPillH * 0.5f, RGB(255, 255, 255), 1.0f, 198, 52);
+			}
+			CRect textRect = pillRect;
+			textRect.DeflateRect(nPadX, 0);
+			dc.SetTextColor(RGB(242, 242, 246));
+			dc.DrawText(sFileName, sFileName.GetLength(), &textRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+		} else {
+			HelpersGUI::DrawTextBordered(dc, sFileName, CRect(HelpersGUI::ScaleToScreen(2) + imageProcessingArea.left, 0, imageProcessingArea.right, HelpersGUI::ScaleToScreen(30)), DT_LEFT);
+		}
 	}
 }
 
@@ -948,7 +990,20 @@ LRESULT CMainDlg::OnLButtonDown(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam,
 	}
 	if (IsFolderGridActive()) {
 		bool bCtrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0, bShift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
-		if (m_pFolderGrid->OnClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), bCtrl, bShift) != CFolderGrid::ACTION_NONE) {
+		CFolderGrid::EAction eAction = m_pFolderGrid->OnClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), bCtrl, bShift);
+		if (eAction == CFolderGrid::ACTION_CLOSE) {
+			ShowFolderGrid(false);
+		} else if (eAction == CFolderGrid::ACTION_BATCH) {
+			std::vector<CString> selection = m_pFolderGrid->GetSelection();
+			switch (m_pFolderGrid->GetPendingBatchAction()) {
+				case CFolderGrid::BATCH_COMPARE: if (selection.size() == 2) CompareWindow::Show(m_hWnd, selection[0], selection[1]); break;
+				case CFolderGrid::BATCH_COMBINE_PDF: BatchCombinePdf(selection); break;
+				case CFolderGrid::BATCH_RENAME: BatchRename(selection); break;
+				case CFolderGrid::BATCH_RECYCLE: BatchRecycle(selection); break;
+				default: break;
+			}
+			this->Invalidate(FALSE);
+		} else if (eAction != CFolderGrid::ACTION_NONE) {
 			this->Invalidate(FALSE);
 		}
 		return 0;
@@ -1214,7 +1269,49 @@ LRESULT CMainDlg::OnNCActivate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
 	return lResult;
 }
 
+LRESULT CMainDlg::OnSettingChange(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, BOOL& bHandled) {
+	if (lParam != 0) {
+		LPCTSTR sArea = (LPCTSTR)lParam;
+		if (_tcsicmp(sArea, _T("ImmersiveColorSet")) == 0 || _tcsicmp(sArea, _T("WindowsThemeElement")) == 0) {
+			DarkUI::RefreshTheme();
+			if (m_pChrome != NULL) {
+				m_pChrome->ApplyTheme(true);
+				m_pChrome->Paint();
+			}
+			Invalidate(FALSE);
+		}
+	}
+	bHandled = FALSE;
+	return 0;
+}
+
+LRESULT CMainDlg::OnDpiChanged(UINT /*uMsg*/, WPARAM wParam, LPARAM lParam, BOOL& /*bHandled*/) {
+	UINT nDpi = HIWORD(wParam);
+	if (nDpi >= 48 && nDpi <= 960) {
+		HelpersGUI::SetScreenScalingForDpi(nDpi);
+		if (m_pStartScreen != NULL) m_pStartScreen->SetDpi((int)nDpi);
+		if (m_pFolderGrid != NULL) m_pFolderGrid->SetDpi((int)nDpi);
+		if (lParam != 0 && !m_bFullScreenMode) {
+			const RECT* pSuggested = (const RECT*)lParam;
+			::SetWindowPos(m_hWnd, NULL, pSuggested->left, pSuggested->top,
+				pSuggested->right - pSuggested->left, pSuggested->bottom - pSuggested->top,
+				SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+		if (m_pChrome != NULL) {
+			m_pChrome->OnDpiChanged();
+		}
+		Invalidate(FALSE);
+	}
+	return 0;
+}
+
 LRESULT CMainDlg::OnSetCursor(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, BOOL& bHandled) {
+	if (m_pChrome != NULL && m_pChrome->IsDragging()) {
+		POINT pt;
+		::GetCursorPos(&pt);
+		::SetCursor(::LoadCursor(NULL, m_pChrome->GetCursor(CPoint(pt))));
+		return TRUE;
+	}
 	if (LOWORD(lParam) == HTCLIENT && IsFolderGridActive()) {
 		POINT point;
 		::GetCursorPos(&point);
@@ -1242,9 +1339,11 @@ LRESULT CMainDlg::OnSetCursor(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, B
 		::SetCursor(::LoadCursor(NULL, m_pStartScreen->IsOverItem(point.x, point.y) ? IDC_HAND : IDC_ARROW));
 		return TRUE;
 	}
-	// the window class has no cursor, set it for the toolbar and side panel
-	if (LOWORD(lParam) == CWindowChrome::HT_CHROME) {
-		::SetCursor(::LoadCursor(NULL, IDC_ARROW));
+	// the window class has no cursor, set it for the toolbar, splitter, status bar and side panel
+	if (LOWORD(lParam) == CWindowChrome::HT_CHROME && m_pChrome != NULL) {
+		POINT pt;
+		::GetCursorPos(&pt);
+		::SetCursor(::LoadCursor(NULL, m_pChrome->GetCursor(CPoint(pt))));
 		return TRUE;
 	}
 	bHandled = FALSE;
@@ -1455,9 +1554,13 @@ LRESULT CMainDlg::OnMouseWheel(UINT /*uMsg*/, WPARAM wParam, LPARAM lParam, BOOL
 		return 0;
 	}
 	if (!bCtrl && CSettingsProvider::This().NavigateWithMouseWheel() && !m_pPanelMgr->IsModalPanelShown()) {
-		if (nDelta < 0) {
+		DWORD now = ::GetTickCount();
+		if (now - m_dwLastWheelTick > 350) m_nWheelNavAccum = 0;
+		m_dwLastWheelTick = now;
+		int nSteps = CoreUtils::AccumulateWheelStep(m_nWheelNavAccum, nDelta, WHEEL_DELTA);
+		if (nSteps < 0) {
 			GotoImage(POS_Next);
-		} else if (nDelta > 0) {
+		} else if (nSteps > 0) {
 			GotoImage(POS_Previous);
 		}
 	} else if (m_dZoom > 0 && !m_pUnsharpMaskPanelCtl->IsVisible()) {
@@ -3387,6 +3490,58 @@ void CMainDlg::ExecuteCommandInternal(int nCommand) {
 			m_pChrome->SetShowFilmstrip(!m_pChrome->GetShowFilmstrip());
 			Invalidate(FALSE);
 			break;
+		case IDM_TOGGLE_COMPACT_TOOLBAR:
+			if (!CSettingsProvider::This().ClassicUI()) {
+				m_pChrome->SetCompactToolbar(!m_pChrome->IsCompactToolbar());
+				Invalidate(FALSE);
+			}
+			break;
+		case IDM_TOGGLE_CLASSIC_UI: {
+			bool bClassic = !CSettingsProvider::This().ClassicUI();
+			CSettingsProvider::This().SaveClassicUI(bClassic);
+			m_pChrome->ApplySettings();
+			m_pChrome->ShowMessage(CNLS::GetString(bClassic ? _T("Classic interface enabled.") : _T("Modern interface enabled.")));
+			Invalidate(FALSE);
+			break;
+		}
+		case IDM_THEME_AUTO:
+		case IDM_THEME_DARK:
+		case IDM_THEME_LIGHT: {
+			CSettingsProvider::EChromeThemeMode eMode = (nCommand == IDM_THEME_AUTO) ? CSettingsProvider::THEME_AUTO :
+				(nCommand == IDM_THEME_DARK) ? CSettingsProvider::THEME_DARK : CSettingsProvider::THEME_LIGHT;
+			CSettingsProvider::This().SaveChromeThemeMode(eMode);
+			m_pChrome->ApplyTheme(true);
+			m_pChrome->Paint();
+			Invalidate(FALSE);
+			break;
+		}
+		case IDM_PRESET_VIVID:
+		case IDM_PRESET_BW:
+		case IDM_PRESET_WARM:
+		case IDM_PRESET_COOL:
+			if (m_pCurrentImage != NULL && m_pImageProcParams != NULL) {
+				PushUndo(false);
+				*m_pImageProcParams = GetDefaultImageProcessingParams();
+				if (nCommand == IDM_PRESET_VIVID) {
+					m_pImageProcParams->Contrast = 0.14;
+					m_pImageProcParams->Saturation = 1.38;
+					if (m_pImageProcParams->Sharpen < 0.25) m_pImageProcParams->Sharpen = 0.25;
+				} else if (nCommand == IDM_PRESET_BW) {
+					m_pImageProcParams->Saturation = 0.0;
+					m_pImageProcParams->Contrast = 0.18;
+				} else if (nCommand == IDM_PRESET_WARM) {
+					m_pImageProcParams->YellowBlue = -0.26;
+					m_pImageProcParams->Saturation = 1.12;
+					m_pImageProcParams->Exposure = 0.08;
+				} else if (nCommand == IDM_PRESET_COOL) {
+					m_pImageProcParams->YellowBlue = 0.24;
+					m_pImageProcParams->Contrast = 0.08;
+					m_pImageProcParams->Saturation = 1.06;
+				}
+				OnImageProcessingChanged();
+				m_pChrome->Paint();
+			}
+			break;
 		case IDM_SAVE_TRANSPARENT:
 			if (m_pCurrentImage != NULL && HasTransparency() && m_pCurrentImage->OriginalPixels() != NULL) {
 				LPCTSTR sCurrent = m_pFileList->Current();
@@ -4876,14 +5031,15 @@ enum {
 	MBAR_COPY_FILE = -31, MBAR_COPY_TO_FOLDER = -32, MBAR_MOVE_TO_FOLDER = -33, MBAR_UPDATES = -34,
 	MBAR_PROPERTIES = -35, MBAR_OPEN_WITH_OTHER = -36, MBAR_NEW_WINDOW = -37,
 	MBAR_COPY_NAME = -38, MBAR_DUPLICATE = -39, MBAR_DATA_URI = -40, MBAR_TAGS = -41, MBAR_MAP = -42, MBAR_GOTO = -43,
-	MBAR_TAG_FILTER = -44, MBAR_PICK_COLOR = -45, MBAR_GRID = -46, MBAR_TIMELINE = -47, MBAR_SEARCH = -48
+	MBAR_TAG_FILTER = -44, MBAR_PICK_COLOR = -45, MBAR_GRID = -46, MBAR_TIMELINE = -47, MBAR_SEARCH = -48,
+	MBAR_COMPACT_TOOLBAR = -49, MBAR_CLASSIC_UI = -50, MBAR_THEME = -51
 };
 
 static const int s_menuBarFile[] = { IDM_OPEN, MBAR_START, MENUBAR_SUBMENU(IDM_FIRST_OPENWITH_CMD), MBAR_OPEN_WITH_OTHER, MBAR_NEW_WINDOW, IDM_SAVE, MBAR_EXPORT, MBAR_CONVERT, MBAR_SHARE, MBAR_METADATA, MBAR_TAGS, MBAR_MAP, MBAR_PIN, IDM_RELOAD, MBAR_SEPARATOR,
 	IDM_EXPLORE, IDM_COPY_PATH, MBAR_COPY_FILE, MBAR_COPY_NAME, MBAR_DATA_URI, MBAR_DUPLICATE, MBAR_COPY_TO_FOLDER, MBAR_MOVE_TO_FOLDER, MBAR_PROPERTIES, IDM_PRINT, IDM_BATCH_COPY, MENUBAR_SUBMENU(IDM_TOUCH_IMAGE), MENUBAR_SUBMENU(IDM_SET_WALLPAPER_ORIG), MBAR_SEPARATOR, IDM_EXIT };
 static const int s_menuBarEdit[] = { MBAR_UNDO, MBAR_SEPARATOR, IDM_COPY, IDM_COPY_FULL, IDM_PASTE, MBAR_SEPARATOR, MENUBAR_SUBMENU(IDM_ROTATE_90), MENUBAR_SUBMENU(IDM_ROTATE_90_LOSSLESS),
 	MBAR_EDITPANEL, MBAR_COMPARE, MBAR_RESET, MBAR_UNSHARP, MBAR_RESIZE, MBAR_OCR, MBAR_REMOVE_BACKGROUND, MBAR_SEPARATOR, IDM_AUTO_CORRECTION, IDM_LDC, IDM_KEEP_PARAMETERS, MBAR_SEPARATOR, IDM_SAVE_PARAM_DB, IDM_CLEAR_PARAM_DB };
-static const int s_menuBarView[] = { MBAR_GRID, MBAR_TIMELINE, MBAR_SEPARATOR, MBAR_TOOLBAR, MBAR_STATUSBAR, MBAR_FILMSTRIP, MBAR_SIDEPANEL, MBAR_COLLAPSE, MBAR_SEPARATOR, IDM_SHOW_FILEINFO, IDM_SHOW_FILENAME, IDM_SHOW_NAVPANEL,
+static const int s_menuBarView[] = { MBAR_GRID, MBAR_TIMELINE, MBAR_SEPARATOR, MBAR_TOOLBAR, MBAR_COMPACT_TOOLBAR, MBAR_STATUSBAR, MBAR_FILMSTRIP, MBAR_SIDEPANEL, MBAR_COLLAPSE, MBAR_SEPARATOR, MBAR_THEME, MBAR_CLASSIC_UI, MBAR_SEPARATOR, IDM_SHOW_FILEINFO, IDM_SHOW_FILENAME, IDM_SHOW_NAVPANEL,
 	MBAR_SEPARATOR, MENUBAR_SUBMENU(IDM_FIT_TO_SCREEN), MENUBAR_SUBMENU(IDM_AUTO_ZOOM_FIT_NO_ZOOM) };
 static const int s_menuBarNavigate[] = { IDM_NEXT, IDM_PREV, MBAR_FIRST_IMAGE, MBAR_LAST_IMAGE, MBAR_GOTO, MBAR_SEPARATOR, MENUBAR_SUBMENU(IDM_LOOP_FOLDER),
 	MENUBAR_SUBMENU(IDM_SORT_MOD_DATE), MBAR_RATING, MBAR_TAG_FILTER, MENUBAR_SUBMENU(IDM_SLIDESHOW_START), IDM_STOP_MOVIE };
@@ -5016,6 +5172,23 @@ HMENU CMainDlg::CreateMenuBarMenu(int nIndex) {
 			case MBAR_TOOLBAR:
 				AppendMenuString(m_pKeyMap, hMenu, IDM_TOGGLE_TOOLBAR, _T("Toolbar"), m_pChrome->GetShowToolbar(), true);
 				break;
+			case MBAR_COMPACT_TOOLBAR:
+				AppendMenuString(m_pKeyMap, hMenu, IDM_TOGGLE_COMPACT_TOOLBAR, _T("Compact toolbar"),
+					m_pChrome->IsCompactToolbar(), !CSettingsProvider::This().ClassicUI());
+				break;
+			case MBAR_CLASSIC_UI:
+				AppendMenuString(m_pKeyMap, hMenu, IDM_TOGGLE_CLASSIC_UI, _T("Classic interface"),
+					CSettingsProvider::This().ClassicUI(), true);
+				break;
+			case MBAR_THEME: {
+				HMENU hThemeMenu = ::CreatePopupMenu();
+				CSettingsProvider::EChromeThemeMode eTheme = CSettingsProvider::This().ChromeThemeMode();
+				AppendMenuString(m_pKeyMap, hThemeMenu, IDM_THEME_AUTO, _T("System (Auto)"), eTheme == CSettingsProvider::THEME_AUTO, true);
+				AppendMenuString(m_pKeyMap, hThemeMenu, IDM_THEME_DARK, _T("Dark"), eTheme == CSettingsProvider::THEME_DARK, true);
+				AppendMenuString(m_pKeyMap, hThemeMenu, IDM_THEME_LIGHT, _T("Light"), eTheme == CSettingsProvider::THEME_LIGHT, true);
+				::AppendMenu(hMenu, MF_POPUP | MF_STRING, (UINT_PTR)hThemeMenu, CNLS::GetString(_T("Theme")));
+				break;
+			}
 			case MBAR_STATUSBAR:
 				AppendMenuString(m_pKeyMap, hMenu, IDM_TOGGLE_STATUSBAR, _T("Status bar"), m_pChrome->GetShowStatusBar(), true);
 				break;
@@ -5447,7 +5620,7 @@ void CMainDlg::AnimateTransition() {
 
 void CMainDlg::CleanupAndTerminate() {
 	// the image viewed last is the first on the start screen
-	if (m_pStartScreen != NULL && m_pCurrentImage != NULL && !m_pCurrentImage->IsClipboardImage() && m_pFileList != NULL && m_pFileList->Current() != NULL) {
+	if (CSettingsProvider::This().ShowStartScreen() && m_pCurrentImage != NULL && !m_pCurrentImage->IsClipboardImage() && m_pFileList != NULL && m_pFileList->Current() != NULL) {
 		CStartScreen::AddRecent(m_pFileList->Current());
 	}
 	StopMovieMode();
@@ -7382,7 +7555,28 @@ LRESULT CMainDlg::OnGesture(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam, BOO
 		bHandled = FALSE;
 		return 0;
 	}
-	if (info.dwID != GID_ZOOM || m_pCurrentImage == NULL || IsStartScreenActive() || m_bZoomMode) {
+	if (m_pCurrentImage == NULL || IsStartScreenActive() || IsFolderGridActive() || m_bZoomMode) {
+		bHandled = FALSE;
+		return 0;
+	}
+	if (info.dwID == GID_PAN) {
+		POINT pt = { info.ptsLocation.x, info.ptsLocation.y };
+		if ((info.dwFlags & GF_BEGIN) != 0 || !m_bGesturePanActive) {
+			m_ptGesturePanLast = pt;
+			m_bGesturePanActive = true;
+		} else {
+			int dx = pt.x - m_ptGesturePanLast.x;
+			int dy = pt.y - m_ptGesturePanLast.y;
+			m_ptGesturePanLast = pt;
+			if (dx != 0 || dy != 0) PerformPan(dx, dy, false);
+		}
+		if ((info.dwFlags & GF_END) != 0) {
+			m_bGesturePanActive = false;
+		}
+		::CloseGestureInfoHandle((HGESTUREINFO)lParam);
+		return 0;
+	}
+	if (info.dwID != GID_ZOOM) {
 		bHandled = FALSE; // DefWindowProc closes the gesture handle
 		return 0;
 	}
@@ -7477,7 +7671,7 @@ void CMainDlg::Redo() {
 void CMainDlg::ApplyChangedSettings(const std::vector<CString>& changedKeys, bool bKeyMapChanged) {
 	// settings that are applied at once, the others are read at the start of Lucid Viewer
 	static LPCTSTR liveKeys[] = { _T("ShowToolbar"), _T("ShowStatusBar"), _T("ShowSidePanel"), _T("ShowFilmstrip"), _T("SidePanelCollapsed"),
-		_T("SidePanelTab"), _T("ChromeTheme"), _T("SidePanelWidth"), _T("Language"), _T("OcrLanguage"), _T("ScreenshotFolder"), _T("ScreenshotHotkey"),
+		_T("SidePanelTab"), _T("ChromeTheme"), _T("UseSystemAccentColor"), _T("CompactToolbar"), _T("ClassicUI"), _T("SidePanelWidth"), _T("Language"), _T("OcrLanguage"), _T("ScreenshotFolder"), _T("ScreenshotHotkey"),
 		_T("ScreenshotTextHotkey"), _T("ConvertCustomPresets"), _T("ConvertOutputFolder"), _T("JPEGSaveQuality"), _T("WEBPSaveQuality"),
 		_T("DeleteConfirmation"), _T("AllowFileDeletion") };
 	auto Changed = [&](LPCTSTR sKey) {

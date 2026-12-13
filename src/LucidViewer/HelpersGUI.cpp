@@ -105,6 +105,16 @@ namespace HelpersGUI {
 	HFONT SystemFont = NULL;
 	HFONT DefaultFileNameFont = NULL;
 
+	void SetScreenScalingForDpi(UINT nDpi) {
+		if (nDpi < 48 || nDpi > 960) return;
+		ScreenScaling = nDpi / 96.0f;
+		HFONT hStock = (HFONT)::GetStockObject(DEFAULT_GUI_FONT);
+		if (DefaultGUIFont != NULL && DefaultGUIFont != hStock) { ::DeleteObject(DefaultGUIFont); }
+		DefaultGUIFont = NULL;
+		if (SystemFont != NULL) { ::DeleteObject(SystemFont); SystemFont = NULL; }
+		if (DefaultFileNameFont != NULL) { ::DeleteObject(DefaultFileNameFont); DefaultFileNameFont = NULL; }
+	}
+
 	int ScaleToScreen(int value)
 	{
 		return (int)(value * ScreenScaling + 0.5f);

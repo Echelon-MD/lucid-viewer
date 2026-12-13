@@ -4,6 +4,7 @@
 #pragma once
 
 #include "resource.h"
+#include "DarkUI.h"
 
 // Cropping rectangle dialog
 class CCropSizeDlg : public CDialogImpl<CCropSizeDlg>
@@ -14,9 +15,12 @@ public:
 	BEGIN_MSG_MAP(CCropSizeDlg)
 		MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
 		MESSAGE_HANDLER(WM_CLOSE, OnClose)
+		DARKUI_DIALOG_MSG_MAP()
 		COMMAND_ID_HANDLER(IDC_BTN_CLOSE, OnCloseDialog)
 		COMMAND_ID_HANDLER(IDCANCEL, OnCloseDialog)
 	END_MSG_MAP()
+
+	DARKUI_DIALOG_HANDLERS()
 
 	LRESULT OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnClose(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);

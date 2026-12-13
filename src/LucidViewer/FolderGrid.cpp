@@ -3,6 +3,7 @@
 #include "NLS.h"
 #include "DarkUI.h"
 #include "CoreUtils.h"
+#include "UIGraphics.h"
 #include "ShellThumbnails.h"
 #include <gdiplus.h>
 #include <shobjidl.h>
@@ -16,9 +17,12 @@
 
 using namespace Gdiplus;
 
-static const int TILE_SIZE = 150;  // thumbnail area at 96 DPI
-static const int LABEL_HEIGHT = 22;
-static const int GAP = 10;
+static const int TILE_SIZE_S = 110;
+static const int TILE_SIZE_M = 150;  // default thumbnail area at 96 DPI
+static const int TILE_SIZE_L = 210;
+static const int TOP_BAR_HEIGHT = 44;
+static const int LABEL_HEIGHT = 24;
+static const int GAP = 12;
 static const int HEADER_HEIGHT = 40;
 static const int PADDING = 20;
 static const size_t MAX_CACHED_THUMBNAILS = 1500;
@@ -72,17 +76,41 @@ static void ThumbnailWorker(std::shared_ptr<CFolderGrid::CThumbnails> pThumbnail
 // Grid
 ///////////////////////////////////////////////////////////////////////////////////
 
-CFolderGrid::CFolderGrid(HWND hWnd) : m_hWnd(hWnd), m_bGroupByMonth(false), m_nFocus(-1), m_nAnchor(-1), m_nHover(-1),
-	m_nScroll(0), m_nContentHeight(0), m_clientRect(0, 0, 0, 0), m_nLayoutWidth(-1), m_nColumns(1) {
+CFolderGrid::CFolderGrid(HWND hWnd) : m_hWnd(hWnd), m_nTileSize96(TILE_SIZE_M), m_bGroupByMonth(false), m_nFocus(-1), m_nAnchor(-1), m_nHover(-1),
+	m_nHoverBar(-1), m_ePendingBatch(BATCH_NONE), m_nScroll(0), m_nContentHeight(0), m_clientRect(0, 0, 0, 0), m_nLayoutWidth(-1), m_nColumns(1) {
 	HDC hDC = ::GetDC(NULL);
 	m_nDpi = ::GetDeviceCaps(hDC, LOGPIXELSX);
 	::ReleaseDC(NULL, hDC);
 	m_pThumbnails = std::make_shared<CThumbnails>();
 	m_pThumbnails->Window = hWnd;
-	m_pThumbnails->Size = S(TILE_SIZE);
+	m_pThumbnails->Size = S(TILE_SIZE_L);
 	unsigned nThreads = max(1u, min(3u, std::thread::hardware_concurrency()));
 	for (unsigned i = 0; i < nThreads; i++) {
 		m_workers.emplace_back(ThumbnailWorker, m_pThumbnails);
+	}
+}
+
+struct CFolderGrid::CFonts {
+	int Dpi;
+	FontFamily Family;
+	FontFamily Semibold;
+	Font LabelFont, SmallBold, BadgeFont, HeaderFont, CheckFont;
+
+	explicit CFonts(int nDpi)
+		: Dpi(nDpi), Family(L"Segoe UI"), Semibold(L"Segoe UI Semibold"),
+		  LabelFont(&Family, (REAL)::MulDiv(12, nDpi, 96), FontStyleRegular, UnitPixel),
+		  SmallBold(&Semibold, (REAL)::MulDiv(11, nDpi, 96), FontStyleRegular, UnitPixel),
+		  BadgeFont(&Semibold, (REAL)::MulDiv(10, nDpi, 96), FontStyleRegular, UnitPixel),
+		  HeaderFont(&Semibold, (REAL)::MulDiv(17, nDpi, 96), FontStyleRegular, UnitPixel),
+		  CheckFont(&Semibold, (REAL)::MulDiv(13, nDpi, 96), FontStyleRegular, UnitPixel) {}
+};
+
+void CFolderGrid::SetDpi(int nDpi) {
+	if (nDpi > 0 && nDpi != m_nDpi) {
+		m_nDpi = nDpi;
+		m_nLayoutWidth = -1;
+		m_pFonts.reset();
+		m_surface.Release();
 	}
 }
 
@@ -99,8 +127,12 @@ CFolderGrid::~CFolderGrid() {
 	}
 	m_workers.clear();
 	// all workers have exited: GDI+ bitmaps are guaranteed to be released before GdiplusShutdown
-	std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
-	m_pThumbnails->Images.Clear();
+	{
+		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+		m_pThumbnails->Images.Clear();
+	}
+	m_pFonts.reset();
+	m_surface.Release();
 }
 
 void CFolderGrid::SetItems(const std::vector<CItem>& items, bool bGroupByMonth, LPCTSTR sFocus) {
@@ -148,9 +180,9 @@ void CFolderGrid::Layout(int nWidth) {
 	m_nLayoutWidth = nWidth;
 	m_itemRects.assign(m_items.size(), CRect(0, 0, 0, 0));
 	m_headers.clear();
-	int nTile = S(TILE_SIZE), nGap = S(GAP), nPad = S(PADDING), nLabel = S(LABEL_HEIGHT);
+	int nTile = S(m_nTileSize96), nGap = S(GAP), nPad = S(PADDING), nLabel = S(LABEL_HEIGHT);
 	m_nColumns = max(1, (nWidth - 2 * nPad + nGap) / (nTile + nGap));
-	int y = nPad;
+	int y = S(TOP_BAR_HEIGHT) + nPad;
 	int nColumn = 0;
 	int nLastMonth = -1;
 	for (int i = 0; i < (int)m_items.size(); i++) {
@@ -173,7 +205,7 @@ void CFolderGrid::Layout(int nWidth) {
 		}
 	}
 	if (nColumn > 0) y += nTile + nLabel + nGap;
-	m_nContentHeight = y + nPad;
+	m_nContentHeight = y + nPad + S(56); // leave breathing room for floating multi-selection bar
 }
 
 void CFolderGrid::ClampScroll() {
@@ -183,16 +215,26 @@ void CFolderGrid::ClampScroll() {
 void CFolderGrid::EnsureVisible(int nIndex) {
 	if (nIndex < 0 || nIndex >= (int)m_itemRects.size()) return;
 	const CRect& rect = m_itemRects[nIndex];
-	if (rect.top - S(8) < m_nScroll) {
-		m_nScroll = rect.top - S(HEADER_HEIGHT);
-	} else if (rect.bottom + S(8) > m_nScroll + m_clientRect.Height()) {
-		m_nScroll = rect.bottom + S(8) - m_clientRect.Height();
+	int nTopOffset = S(TOP_BAR_HEIGHT) + S(8);
+	if (rect.top - nTopOffset < m_nScroll) {
+		m_nScroll = rect.top - nTopOffset;
+	} else if (rect.bottom + S(56) > m_nScroll + m_clientRect.Height()) {
+		m_nScroll = rect.bottom + S(56) - m_clientRect.Height();
 	}
 	ClampScroll();
 }
 
+int CFolderGrid::HitTestBar(int nX, int nY) const {
+	for (int i = (int)m_barButtons.size() - 1; i >= 0; i--) {
+		if (m_barButtons[i].Rect.PtInRect(CPoint(nX, nY))) return i;
+	}
+	return -1;
+}
+
 int CFolderGrid::HitTest(int nX, int nY) const {
 	if (m_nLayoutWidth < 0) return -1;
+	if (nY - m_clientRect.top < S(TOP_BAR_HEIGHT)) return -1;
+	if (HitTestBar(nX, nY) >= 0) return -1;
 	int x = nX - m_clientRect.left, y = nY - m_clientRect.top + m_nScroll;
 	for (int i = 0; i < (int)m_itemRects.size(); i++) {
 		if (m_itemRects[i].PtInRect(CPoint(x, y))) return i;
@@ -202,6 +244,17 @@ int CFolderGrid::HitTest(int nX, int nY) const {
 
 static Color GridColor(COLORREF color, BYTE nAlpha = 255) {
 	return Color(nAlpha, GetRValue(color), GetGValue(color), GetBValue(color));
+}
+
+static CString FormatBadgeForPath(const CString& sPath) {
+	int nDot = sPath.ReverseFind(_T('.'));
+	if (nDot < 0) return CString();
+	CString sExt = sPath.Mid(nDot + 1);
+	sExt.MakeUpper();
+	if (sExt == _T("JPG") || sExt == _T("JPEG") || sExt == _T("JFIF")) return CString();
+	if (sExt == _T("DNG") || sExt == _T("CR2") || sExt == _T("CR3") || sExt == _T("NEF") || sExt == _T("ARW") || sExt == _T("ORF") || sExt == _T("RW2") || sExt == _T("RAF")) return _T("RAW");
+	if (sExt.GetLength() > 4) sExt = sExt.Left(4);
+	return sExt;
 }
 
 void CFolderGrid::Paint(HDC hDC, const CRect& clientRect) {
@@ -214,10 +267,13 @@ void CFolderGrid::Paint(HDC hDC, const CRect& clientRect) {
 		if (bSizeChanged) EnsureVisible(m_nFocus);
 	}
 	ClampScroll();
+	m_barButtons.clear();
 
-	HDC hMemDC = ::CreateCompatibleDC(hDC);
-	HBITMAP hBitmap = ::CreateCompatibleBitmap(hDC, nW, nH);
-	HGDIOBJ hOldBitmap = ::SelectObject(hMemDC, hBitmap);
+	HDC hMemDC = m_surface.Prepare(hDC, nW, nH);
+	if (hMemDC == NULL) return;
+	if (!m_pFonts || m_pFonts->Dpi != m_nDpi) {
+		m_pFonts.reset(new CFonts(m_nDpi));
+	}
 	std::vector<CString> missing;
 	{
 		Graphics g(hMemDC);
@@ -227,87 +283,206 @@ void CFolderGrid::Paint(HDC hDC, const CRect& clientRect) {
 		g.SetPixelOffsetMode(PixelOffsetModeHalf);
 		const DarkUI::CPalette& colors = DarkUI::Colors();
 		g.Clear(GridColor(colors.Window));
-		FontFamily family(L"Segoe UI"), semibold(L"Segoe UI Semibold");
-		Font labelFont(&family, (REAL)S(12), FontStyleRegular, UnitPixel);
-		Font headerFont(&semibold, (REAL)S(17), FontStyleRegular, UnitPixel);
-		Font checkFont(&semibold, (REAL)S(13), FontStyleRegular, UnitPixel);
+		const Font& labelFont = m_pFonts->LabelFont;
+		const Font& smallBold = m_pFonts->SmallBold;
+		const Font& badgeFont = m_pFonts->BadgeFont;
+		const Font& headerFont = m_pFonts->HeaderFont;
+		const Font& checkFont = m_pFonts->CheckFont;
 		StringFormat labelFormat;
 		labelFormat.SetAlignment(StringAlignmentCenter);
 		labelFormat.SetLineAlignment(StringAlignmentCenter);
 		labelFormat.SetTrimming(StringTrimmingEllipsisCharacter);
 		labelFormat.SetFormatFlags(StringFormatFlagsNoWrap);
+		StringFormat leftFormat;
+		leftFormat.SetAlignment(StringAlignmentNear);
+		leftFormat.SetLineAlignment(StringAlignmentCenter);
+		leftFormat.SetTrimming(StringTrimmingEllipsisCharacter);
+		leftFormat.SetFormatFlags(StringFormatFlagsNoWrap);
 		SolidBrush textBrush(GridColor(colors.Text)), subBrush(GridColor(colors.SubText));
 
+		int nTopBarH = S(TOP_BAR_HEIGHT);
+		int nTile = S(m_nTileSize96);
+
+		// Clip scrollable grid below the pinned top bar
+		GraphicsState gridState = g.Save();
+		g.SetClip(Rect(0, nTopBarH, nW, max(0, nH - nTopBarH)));
+
 		if (m_items.empty()) {
-			RectF all(0, 0, (REAL)nW, (REAL)nH);
+			RectF all(0, (REAL)nTopBarH, (REAL)nW, (REAL)max(1, nH - nTopBarH));
 			g.DrawString(CNLS::GetString(_T("No images in this folder")), -1, &headerFont, all, &labelFormat, &subBrush);
 		}
 		for (const CHeader& header : m_headers) {
 			int y = header.Y - m_nScroll;
-			if (y + S(HEADER_HEIGHT) < 0 || y > nH) continue;
+			if (y + S(HEADER_HEIGHT) < nTopBarH || y > nH) continue;
 			RectF rect((REAL)S(PADDING), (REAL)y, (REAL)(nW - 2 * S(PADDING)), (REAL)S(HEADER_HEIGHT) - S(8));
-			StringFormat headerFormat;
-			headerFormat.SetLineAlignment(StringAlignmentCenter);
-			g.DrawString(header.Text, -1, &headerFont, rect, &headerFormat, &textBrush);
+			g.DrawString(header.Text, -1, &headerFont, rect, &leftFormat, &textBrush);
 		}
 
-		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
-		for (int i = 0; i < (int)m_items.size(); i++) {
-			CRect rect = m_itemRects[i];
-			rect.OffsetRect(0, -m_nScroll);
-			if (rect.bottom < 0 || rect.top > nH) continue;
-			bool bSelected = m_selection.count(i) != 0;
-			RectF tile((REAL)rect.left, (REAL)rect.top, (REAL)rect.Width(), (REAL)S(TILE_SIZE));
-			if (bSelected || i == m_nHover) {
-				SolidBrush back(GridColor(bSelected ? colors.Selection : colors.ControlHot));
-				g.FillRectangle(&back, (REAL)rect.left - S(4), (REAL)rect.top - S(4), (REAL)rect.Width() + S(8), (REAL)rect.Height() + S(6));
-			}
-			auto pEntry = m_pThumbnails->Images.Get(m_items[i].Path);
-			if (pEntry == nullptr) {
-				missing.push_back(m_items[i].Path);
-				SolidBrush placeholder(GridColor(colors.Control));
-				g.FillRectangle(&placeholder, tile);
-			} else if (*pEntry) {
-				// the whole thumbnail, centered
-				Bitmap* pBitmap = pEntry->get();
-				float fWidth = (float)pBitmap->GetWidth(), fHeight = (float)pBitmap->GetHeight();
-				if (fWidth > 0 && fHeight > 0) {
-					float fScale = min(tile.Width / fWidth, tile.Height / fHeight);
-					RectF target(tile.X + (tile.Width - fWidth * fScale) / 2, tile.Y + (tile.Height - fHeight * fScale) / 2, fWidth * fScale, fHeight * fScale);
-					g.DrawImage(pBitmap, target);
+		{
+			std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+			for (int i = 0; i < (int)m_items.size(); i++) {
+				CRect rect = m_itemRects[i];
+				rect.OffsetRect(0, -m_nScroll);
+				if (rect.bottom < nTopBarH || rect.top > nH) continue;
+				bool bSelected = m_selection.count(i) != 0;
+				bool bHover = (i == m_nHover);
+				CRect cardRc(rect.left - S(4), rect.top - S(4), rect.right + S(4), rect.bottom + S(2));
+				COLORREF cardFill = bSelected ? colors.AccentSoft : (bHover ? colors.ControlHot : colors.Surface);
+				COLORREF cardBorder = (i == m_nFocus || bSelected) ? colors.Accent : (bHover ? colors.BorderStrong : colors.Border);
+				UIGraphics::FillRoundRect(g, cardRc, cardFill, (float)S(8), cardBorder, (i == m_nFocus || bSelected) ? (float)max(2, S(2)) : 1.0f);
+
+				RectF tile((REAL)rect.left, (REAL)rect.top, (REAL)rect.Width(), (REAL)nTile);
+				CRect tileRc(rect.left, rect.top, rect.right, rect.top + nTile);
+				auto pEntry = m_pThumbnails->Images.Get(m_items[i].Path);
+				if (pEntry == nullptr) {
+					missing.push_back(m_items[i].Path);
+					UIGraphics::FillRoundRect(g, tileRc, colors.Control, (float)S(6));
+				} else if (*pEntry) {
+					Bitmap* pBitmap = pEntry->get();
+					float fWidth = (float)pBitmap->GetWidth(), fHeight = (float)pBitmap->GetHeight();
+					if (fWidth > 0 && fHeight > 0) {
+						float fScale = min(tile.Width / fWidth, tile.Height / fHeight);
+						RectF target(tile.X + (tile.Width - fWidth * fScale) / 2, tile.Y + (tile.Height - fHeight * fScale) / 2, fWidth * fScale, fHeight * fScale);
+						GraphicsPath clipPath;
+						UIGraphics::AddRoundRect(clipPath, target.X, target.Y, target.Width, target.Height, (float)S(5));
+						GraphicsState imgSt = g.Save();
+						g.SetClip(&clipPath, CombineModeIntersect);
+						g.DrawImage(pBitmap, target);
+						g.Restore(imgSt);
+					}
+				} else {
+					UIGraphics::FillRoundRect(g, tileRc, colors.Control, (float)S(6));
 				}
-			} else {
-				SolidBrush placeholder(GridColor(colors.Control));
-				g.FillRectangle(&placeholder, tile);
-			}
-			LPCTSTR sName = _tcsrchr(m_items[i].Path, _T('\\'));
-			RectF label((REAL)rect.left, (REAL)(rect.top + S(TILE_SIZE)), (REAL)rect.Width(), (REAL)S(LABEL_HEIGHT));
-			g.DrawString(sName != NULL ? sName + 1 : (LPCTSTR)m_items[i].Path, -1, &labelFont, label, &labelFormat, &textBrush);
-			if (bSelected) {
-				// check mark in the corner
-				RectF mark((REAL)rect.left + S(6), (REAL)rect.top + S(6), (REAL)S(20), (REAL)S(20));
-				SolidBrush accent(GridColor(colors.Accent));
-				g.FillEllipse(&accent, mark);
-				SolidBrush accentText(GridColor(colors.AccentText));
-				g.DrawString(L"\x2713", -1, &checkFont, mark, &labelFormat, &accentText);
-			}
-			if (i == m_nFocus) {
-				Pen focusPen(GridColor(colors.Accent), (REAL)max(1, S(2)));
-				g.DrawRectangle(&focusPen, (REAL)rect.left - S(4), (REAL)rect.top - S(4), (REAL)rect.Width() + S(8), (REAL)rect.Height() + S(6));
+
+				// Non-JPEG format badge pill (RAW, HEIC, PNG, GIF, WEBP, AVIF, JXL)
+				CString sBadge = FormatBadgeForPath(m_items[i].Path);
+				if (!sBadge.IsEmpty()) {
+					int nBW = S(34), nBH = S(16);
+					CRect badgeRc(rect.right - nBW - S(4), rect.top + nTile - nBH - S(4), rect.right - S(4), rect.top + nTile - S(4));
+					UIGraphics::FillRoundRect(g, badgeRc, RGB(18, 18, 22), (float)S(4), RGB(255, 255, 255), 1.0f, 195, 45);
+					SolidBrush badgeText(Color(240, 240, 245));
+					g.DrawString(sBadge, -1, &badgeFont, RectF((REAL)badgeRc.left, (REAL)badgeRc.top, (REAL)badgeRc.Width(), (REAL)badgeRc.Height()), &labelFormat, &badgeText);
+				}
+
+				LPCTSTR sName = _tcsrchr(m_items[i].Path, _T('\\'));
+				RectF label((REAL)rect.left + S(2), (REAL)(rect.top + nTile + S(2)), (REAL)rect.Width() - S(4), (REAL)S(LABEL_HEIGHT - 2));
+				g.DrawString(sName != NULL ? sName + 1 : (LPCTSTR)m_items[i].Path, -1, &labelFont, label, &labelFormat, &textBrush);
+
+				if (bSelected) {
+					RectF mark((REAL)rect.left + S(6), (REAL)rect.top + S(6), (REAL)S(20), (REAL)S(20));
+					SolidBrush accent(GridColor(colors.Accent));
+					g.FillEllipse(&accent, mark);
+					SolidBrush accentText(GridColor(colors.AccentText));
+					g.DrawString(L"\x2713", -1, &checkFont, mark, &labelFormat, &accentText);
+				}
 			}
 		}
-		// scroll position
+
+		// Rounded scrollbar
 		if (m_nContentHeight > nH) {
-			int nThumb = max(S(30), nH * nH / m_nContentHeight);
-			int nTop = (nH - nThumb) * m_nScroll / max(1, m_nContentHeight - nH);
-			SolidBrush thumb(GridColor(colors.Border));
-			g.FillRectangle(&thumb, (REAL)(nW - S(6)), (REAL)nTop, (REAL)S(4), (REAL)nThumb);
+			int nScrollArea = max(1, nH - nTopBarH - S(8));
+			int nThumb = max(S(30), (int)((__int64)nScrollArea * (nH - nTopBarH) / max(1, m_nContentHeight)));
+			int nTop = nTopBarH + S(4) + (int)((__int64)(nScrollArea - nThumb) * m_nScroll / max(1, m_nContentHeight - nH));
+			CRect sbRc(nW - S(8), nTop, nW - S(3), nTop + nThumb);
+			UIGraphics::FillRoundRect(g, sbRc, colors.BorderStrong, (float)S(3));
+		}
+		g.Restore(gridState);
+
+		// ---- Pinned Top Utility Bar (count, S/M/L tile size pills, Select all, Close)
+		{
+			SolidBrush topBg(GridColor(colors.Surface));
+			g.FillRectangle(&topBg, 0, 0, nW, nTopBarH);
+			Pen topSep(GridColor(colors.Border), 1.0f);
+			g.DrawLine(&topSep, 0, nTopBarH - 1, nW, nTopBarH - 1);
+
+			CString sSummary;
+			if (m_selection.size() > 1) {
+				sSummary.Format(_T("%d %s  \x00B7  %d %s"), (int)m_items.size(), CNLS::GetString(_T("Images")),
+					(int)m_selection.size(), CNLS::GetString(_T("selected")));
+			} else {
+				sSummary.Format(_T("%d %s"), (int)m_items.size(), CNLS::GetString(_T("Images")));
+			}
+			int nBtnH = S(28);
+			int nBtnY = (nTopBarH - nBtnH) / 2;
+			int nRight = nW - S(PADDING);
+
+			auto DrawBarPill = [&](int nWidth, LPCTSTR sText, EBarCmd cmd, bool bActive, bool bAccent = false) {
+				CRect localRc(nRight - nWidth, nBtnY, nRight, nBtnY + nBtnH);
+				CRect hitRc = localRc;
+				hitRc.OffsetRect(clientRect.TopLeft());
+				int nIdx = (int)m_barButtons.size();
+				m_barButtons.push_back({ hitRc, cmd });
+				bool bHover = (m_nHoverBar == nIdx);
+				COLORREF fill = bAccent ? colors.Accent : (bActive ? colors.AccentSoft : (bHover ? colors.ControlHot : colors.Control));
+				COLORREF border = bAccent ? colors.Accent : (bActive ? colors.Accent : (bHover ? colors.BorderStrong : colors.Border));
+				COLORREF fg = bAccent ? colors.AccentText : (bActive ? colors.Accent : colors.Text);
+				UIGraphics::FillRoundRect(g, localRc, fill, (float)S(6), border, 1.0f);
+				SolidBrush fgBrush(GridColor(fg));
+				g.DrawString(sText, -1, &smallBold, RectF((REAL)localRc.left, (REAL)localRc.top, (REAL)localRc.Width(), (REAL)localRc.Height()), &labelFormat, &fgBrush);
+				nRight = localRc.left - S(6);
+			};
+
+			DrawBarPill(S(68), CNLS::GetString(_T("Close")), BAR_CLOSE, false);
+			DrawBarPill(S(88), CNLS::GetString(_T("Select all")), BAR_SELECT_ALL, false);
+			nRight -= S(4);
+			DrawBarPill(S(28), _T("L"), BAR_SIZE_L, m_nTileSize96 == TILE_SIZE_L);
+			DrawBarPill(S(28), _T("M"), BAR_SIZE_M, m_nTileSize96 == TILE_SIZE_M);
+			DrawBarPill(S(28), _T("S"), BAR_SIZE_S, m_nTileSize96 == TILE_SIZE_S);
+
+			RectF sumRc((REAL)S(PADDING), 0.0f, (REAL)max(S(60), nRight - S(PADDING)), (REAL)nTopBarH);
+			g.DrawString(sSummary, -1, &smallBold, sumRc, &leftFormat, &textBrush);
+		}
+
+		// ---- Floating Multi-Selection Action Bar (when 2+ photos are selected)
+		if (m_selection.size() >= 2 && nW > S(380)) {
+			struct CFloatAct { LPCTSTR Label; EBarCmd Cmd; int Width; bool Danger; };
+			std::vector<CFloatAct> actions;
+			if (m_selection.size() == 2) {
+				actions.push_back({ CNLS::GetString(_T("Compare")), BAR_BATCH_COMPARE, S(86), false });
+			}
+			actions.push_back({ CNLS::GetString(_T("PDF")), BAR_BATCH_PDF, S(58), false });
+			actions.push_back({ CNLS::GetString(_T("Rename")), BAR_BATCH_RENAME, S(78), false });
+			actions.push_back({ CNLS::GetString(_T("Delete")), BAR_BATCH_RECYCLE, S(70), true });
+			actions.push_back({ CNLS::GetString(_T("Clear")), BAR_BATCH_CLEAR, S(64), false });
+
+			CString sSel;
+			sSel.Format(_T("%d %s"), (int)m_selection.size(), CNLS::GetString(_T("selected")));
+			int nCountW = S(84);
+			int nBarH = S(42);
+			int nPad = S(10);
+			int nGap = S(6);
+			int nTotalW = nPad * 2 + nCountW;
+			for (const auto& act : actions) nTotalW += act.Width + nGap;
+			int nBarX = max(S(12), (nW - nTotalW) / 2);
+			int nBarY = nH - nBarH - S(14);
+			CRect barRc(nBarX, nBarY, min(nW - S(12), nBarX + nTotalW), nBarY + nBarH);
+			UIGraphics::FillRoundRect(g, barRc, colors.Surface, nBarH * 0.5f, colors.BorderStrong, 1.0f, 244, 220);
+
+			SolidBrush accentBrush(GridColor(colors.Accent));
+			g.DrawString(sSel, -1, &smallBold, RectF((REAL)(barRc.left + nPad), (REAL)barRc.top, (REAL)nCountW, (REAL)barRc.Height()), &labelFormat, &accentBrush);
+
+			int nX = barRc.left + nPad + nCountW + nGap;
+			int nBtnH = S(28);
+			int nBtnY = barRc.top + (barRc.Height() - nBtnH) / 2;
+			for (const auto& act : actions) {
+				if (nX + act.Width > barRc.right - nPad + 2) break;
+				CRect localRc(nX, nBtnY, nX + act.Width, nBtnY + nBtnH);
+				CRect hitRc = localRc;
+				hitRc.OffsetRect(clientRect.TopLeft());
+				int nIdx = (int)m_barButtons.size();
+				m_barButtons.push_back({ hitRc, act.Cmd });
+				bool bHover = (m_nHoverBar == nIdx);
+				COLORREF fill = (act.Danger && bHover) ? UIGraphics::BlendColor(colors.Surface, colors.Danger, 0.25f) : (bHover ? colors.ControlHot : colors.Control);
+				COLORREF border = (act.Danger && bHover) ? colors.Danger : (bHover ? colors.BorderStrong : colors.Border);
+				COLORREF fg = (act.Danger && bHover) ? colors.Danger : colors.Text;
+				UIGraphics::FillRoundRect(g, localRc, fill, nBtnH * 0.5f, border, 1.0f);
+				SolidBrush fgBrush(GridColor(fg));
+				g.DrawString(act.Label, -1, &smallBold, RectF((REAL)localRc.left, (REAL)localRc.top, (REAL)localRc.Width(), (REAL)localRc.Height()), &labelFormat, &fgBrush);
+				nX += act.Width + nGap;
+			}
 		}
 	}
 	::BitBlt(hDC, clientRect.left, clientRect.top, nW, nH, hMemDC, 0, 0, SRCCOPY);
-	::SelectObject(hMemDC, hOldBitmap);
-	::DeleteObject(hBitmap);
-	::DeleteDC(hMemDC);
 	if (!missing.empty()) RequestThumbnails(missing);
 }
 
@@ -322,9 +497,11 @@ void CFolderGrid::RequestThumbnails(const std::vector<CString>& files) {
 }
 
 bool CFolderGrid::OnMouseMove(int nX, int nY) {
-	int nHover = HitTest(nX, nY);
-	if (nHover == m_nHover) return false;
+	int nHoverBar = HitTestBar(nX, nY);
+	int nHover = (nHoverBar >= 0) ? -1 : HitTest(nX, nY);
+	if (nHover == m_nHover && nHoverBar == m_nHoverBar) return false;
 	m_nHover = nHover;
+	m_nHoverBar = nHoverBar;
 	return true;
 }
 
@@ -336,9 +513,29 @@ void CFolderGrid::SelectRange(int nFrom, int nTo, bool bAdd) {
 }
 
 CFolderGrid::EAction CFolderGrid::OnClick(int nX, int nY, bool bCtrl, bool bShift) {
+	m_ePendingBatch = BATCH_NONE;
+	int nBar = HitTestBar(nX, nY);
+	if (nBar >= 0) {
+		switch (m_barButtons[nBar].Cmd) {
+			case BAR_SIZE_S: m_nTileSize96 = TILE_SIZE_S; m_nLayoutWidth = -1; return ACTION_REPAINT;
+			case BAR_SIZE_M: m_nTileSize96 = TILE_SIZE_M; m_nLayoutWidth = -1; return ACTION_REPAINT;
+			case BAR_SIZE_L: m_nTileSize96 = TILE_SIZE_L; m_nLayoutWidth = -1; return ACTION_REPAINT;
+			case BAR_SELECT_ALL: SelectAll(); return ACTION_REPAINT;
+			case BAR_CLOSE: return ACTION_CLOSE;
+			case BAR_BATCH_COMPARE: m_ePendingBatch = BATCH_COMPARE; return ACTION_BATCH;
+			case BAR_BATCH_PDF: m_ePendingBatch = BATCH_COMBINE_PDF; return ACTION_BATCH;
+			case BAR_BATCH_RENAME: m_ePendingBatch = BATCH_RENAME; return ACTION_BATCH;
+			case BAR_BATCH_RECYCLE: m_ePendingBatch = BATCH_RECYCLE; return ACTION_BATCH;
+			case BAR_BATCH_CLEAR:
+				m_selection.clear();
+				if (m_nFocus >= 0) m_selection.insert(m_nFocus);
+				return ACTION_REPAINT;
+			default: break;
+		}
+	}
 	int nIndex = HitTest(nX, nY);
 	if (nIndex < 0) {
-		if (!bCtrl && !bShift && !m_selection.empty()) {
+		if (!bCtrl && !bShift && !m_selection.empty() && (nY - m_clientRect.top >= S(TOP_BAR_HEIGHT))) {
 			m_selection.clear();
 			return ACTION_REPAINT;
 		}
@@ -380,7 +577,7 @@ bool CFolderGrid::OnRightClick(int nX, int nY) {
 
 bool CFolderGrid::OnMouseWheel(int nDelta) {
 	int nOld = m_nScroll;
-	m_nScroll -= nDelta * S(TILE_SIZE + LABEL_HEIGHT + GAP) / WHEEL_DELTA;
+	m_nScroll -= nDelta * S(m_nTileSize96 + LABEL_HEIGHT + GAP) / WHEEL_DELTA;
 	ClampScroll();
 	return m_nScroll != nOld;
 }
@@ -421,7 +618,7 @@ void CFolderGrid::MoveFocus(int nNewFocus, bool bShift, bool bCtrl) {
 
 CFolderGrid::EAction CFolderGrid::OnKey(int nVirtualKey, bool bCtrl, bool bShift) {
 	int nFocus = m_nFocus < 0 ? 0 : m_nFocus;
-	int nPage = max(1, m_clientRect.Height() / max(1, S(TILE_SIZE + LABEL_HEIGHT + GAP))) * m_nColumns;
+	int nPage = max(1, m_clientRect.Height() / max(1, S(m_nTileSize96 + LABEL_HEIGHT + GAP))) * m_nColumns;
 	switch (nVirtualKey) {
 		case VK_LEFT: MoveFocus(nFocus - 1, bShift, bCtrl); return ACTION_REPAINT;
 		case VK_RIGHT: MoveFocus(nFocus + 1, bShift, bCtrl); return ACTION_REPAINT;

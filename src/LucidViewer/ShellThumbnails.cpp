@@ -24,7 +24,7 @@ static HRESULT CreateShellItemForThumb(LPCWSTR sPath, REFIID riid, void** ppv) {
 
 namespace ShellThumbnails {
 
-	std::shared_ptr<Bitmap> HBitmapToGdiPlus(HBITMAP hBitmap) {
+	std::shared_ptr<Bitmap> HBitmapToGdiPlus(HBITMAP hBitmap, int nMaxEdge) {
 		BITMAP info;
 		if (::GetObject(hBitmap, sizeof(info), &info) == 0 || info.bmWidth <= 0 || info.bmHeight == 0) {
 			return nullptr;
@@ -63,6 +63,21 @@ namespace ShellThumbnails {
 			memcpy((BYTE*)data.Scan0 + (size_t)y * data.Stride, &pixels[(size_t)y * nWidth * 4], (size_t)nWidth * 4);
 		}
 		pBitmap->UnlockBits(&data);
+
+		// Downscale oversized shell bitmaps (SIIGBF_BIGGERSIZEOK can return full-res images) to keep cache RAM lean
+		if (nMaxEdge > 0 && (nWidth > nMaxEdge || nHeight > nMaxEdge)) {
+			double dScale = (nWidth >= nHeight) ? ((double)nMaxEdge / nWidth) : ((double)nMaxEdge / nHeight);
+			int nDstW = max(1, (int)(nWidth * dScale + 0.5));
+			int nDstH = max(1, (int)(nHeight * dScale + 0.5));
+			std::shared_ptr<Bitmap> pScaled(new Bitmap(nDstW, nDstH, PixelFormat32bppPARGB));
+			if (pScaled->GetLastStatus() == Ok) {
+				Graphics g(pScaled.get());
+				g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+				g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+				g.DrawImage(pBitmap.get(), Rect(0, 0, nDstW, nDstH), 0, 0, nWidth, nHeight, UnitPixel);
+				return pScaled;
+			}
+		}
 		return pBitmap;
 	}
 
@@ -74,7 +89,7 @@ namespace ShellThumbnails {
 			SIZE size = { nSize, nSize };
 			int nFlags = SHELL_IMAGE_BIGGERSIZEOK | (bCacheOnly ? SHELL_IMAGE_INCACHEONLY : 0);
 			if (SUCCEEDED(pFactory->GetImage(size, nFlags, &hBitmap)) && hBitmap != NULL) {
-				pBitmap = HBitmapToGdiPlus(hBitmap);
+				pBitmap = HBitmapToGdiPlus(hBitmap, max(64, nSize));
 				::DeleteObject(hBitmap);
 			}
 			pFactory->Release();

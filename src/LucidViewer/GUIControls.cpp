@@ -3,6 +3,8 @@
 #include "Panel.h"
 #include "HelpersGUI.h"
 #include "SettingsProvider.h"
+#include "DarkUI.h"
+#include "UIGraphics.h"
 #include <math.h>
 
 #define WINPROP_THIS _T("JV_THIS")
@@ -440,11 +442,18 @@ bool CButtonCtrl::OnMouseMove(int nX, int nY) {
 void CButtonCtrl::PreDraw(CDC & dc, CRect position) {
 	// dim the button background if requested
 	if (m_dimmingFactor > 1e-6f) {
+		if (!CSettingsProvider::This().ClassicUI()) {
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			BYTE alpha = (BYTE)min(230, max(120, (int)(m_dimmingFactor * 255.0f + 0.5f)));
+			UIGraphics::FillRoundRect(g, position, RGB(22, 22, 26), (float)HelpersGUI::ScaleToScreen(6), RGB(255, 255, 255), 1.0f, alpha, 55);
+			return;
+		}
 		CDC memDCblack;
 		memDCblack.CreateCompatibleDC(dc);
 		CBitmap bitmapBlack;
 		bitmapBlack.CreateCompatibleBitmap(dc, position.Width(), position.Height());
-		memDCblack.SelectBitmap(bitmapBlack);
+		HBITMAP hOldBmp = memDCblack.SelectBitmap(bitmapBlack);
 		memDCblack.FillRect(CRect(0, 0, position.Width(), position.Height()), (HBRUSH)::GetStockObject(BLACK_BRUSH));
 	
 		BLENDFUNCTION blendFunc;
@@ -453,10 +462,59 @@ void CButtonCtrl::PreDraw(CDC & dc, CRect position) {
 		blendFunc.SourceConstantAlpha = (unsigned char)(m_dimmingFactor*255 + 0.5f);
 		blendFunc.AlphaFormat = 0;
 		dc.AlphaBlend(position.left, position.top, position.Width(), position.Height(), memDCblack, 0, 0, position.Width(), position.Height(), blendFunc);
+		memDCblack.SelectBitmap(hOldBmp);
 	}
 }
 
 void CButtonCtrl::Draw(CDC & dc, CRect position, bool bBlack) {
+	if (!CSettingsProvider::This().ClassicUI()) {
+		if (bBlack) return; // single crisp anti-aliased pass in modern mode
+		float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+		const DarkUI::CPalette& pal = DarkUI::Colors();
+		bool bPressed = m_bDragging && m_bHighlight;
+		COLORREF fill = CLR_INVALID;
+		BYTE fillAlpha = 0;
+		COLORREF border = CLR_INVALID;
+		BYTE borderAlpha = 0;
+		COLORREF fg = RGB(236, 236, 242);
+
+		if (bPressed) {
+			fill = RGB(255, 255, 255); fillAlpha = 58;
+			border = pal.Accent; borderAlpha = 200;
+			fg = RGB(255, 255, 255);
+		} else if (m_bActive) {
+			fill = pal.Accent; fillAlpha = m_bHighlight ? 105 : 75;
+			border = pal.Accent; borderAlpha = 220;
+			fg = RGB(255, 255, 255);
+		} else if (m_bHighlight) {
+			fill = RGB(255, 255, 255); fillAlpha = 36;
+			border = RGB(255, 255, 255); borderAlpha = 64;
+			fg = RGB(255, 255, 255);
+		} else if (m_sText.GetLength() > 0) {
+			// Text buttons inside tool panels get a subtle pill surface even at rest
+			fill = RGB(255, 255, 255); fillAlpha = 20;
+			border = RGB(255, 255, 255); borderAlpha = 52;
+		}
+		if (fill != CLR_INVALID || border != CLR_INVALID) {
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			UIGraphics::FillRoundRect(g, position, fill, 6.0f * scale, border, max(1.0f, scale), fillAlpha, borderAlpha);
+		}
+		dc.SetBkMode(TRANSPARENT);
+		dc.SetTextColor(fg);
+		if (m_sText.GetLength() > 0) {
+			HelpersGUI::SelectDefaultGUIFont(dc);
+			dc.DrawText(m_sText, m_sText.GetLength(), &position, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_WORD_ELLIPSIS | DT_NOPREFIX);
+		} else if (m_paintHandler != NULL) {
+			HPEN hPen = ::CreatePen(PS_SOLID, max(1, (int)scale), fg);
+			HPEN hOldPen = dc.SelectPen(hPen);
+			dc.SelectStockBrush(HOLLOW_BRUSH);
+			m_paintHandler(m_pPaintContext, position, dc);
+			dc.SelectPen(hOldPen);
+			::DeleteObject(hPen);
+		}
+		return;
+	}
 	dc.SelectStockBrush(HOLLOW_BRUSH);
 	HPEN hPen = NULL, hOldPen = NULL;
 	HPEN hPen2 = NULL;
@@ -622,6 +680,53 @@ void CSliderDouble::OnPaint(CDC & dc, const CPoint& offset)  {
 }
 
 void CSliderDouble::Draw(CDC & dc, CRect position, bool bBlack) {
+	if (!CSettingsProvider::This().ClassicUI()) {
+		if (bBlack) return; // single crisp Fluent pass in modern mode
+		const DarkUI::CPalette& pal = DarkUI::Colors();
+		bool bEnabled = (m_pEnable == NULL || *m_pEnable);
+		bool bModified = fabs(*m_pValue - m_dDefaultValue) > 5e-3;
+		float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+
+		dc.SetBkMode(TRANSPARENT);
+		dc.SetTextColor(m_bHighlightNumber ? pal.Accent : (bModified && bEnabled) ? pal.Accent : RGB(195, 198, 206));
+		TCHAR buff[16]; _stprintf_s(buff, 16, _T("%.2f"), fabs(*m_pValue) < 5e-3 ? 0.0 : *m_pValue);
+		dc.DrawText(buff, (int)_tcslen(buff), &position, DT_VCENTER | DT_SINGLELINE | DT_RIGHT | DT_NOPREFIX);
+
+		if (m_pEnable != NULL) {
+			int nSwH = max(m_nCheckHeight, HelpersGUI::ScaleToScreen(13));
+			int nSwW = max(nSwH * 2 - HelpersGUI::ScaleToScreen(4), m_nCheckHeight + HelpersGUI::ScaleToScreen(8));
+			m_checkRect = CRect(CPoint(position.left, position.top + ((position.Height() - nSwH) >> 1)), CSize(nSwW, nSwH));
+			m_checkRectFull = CRect(m_checkRect.left, position.top, m_checkRect.right + HelpersGUI::ScaleToScreen(6) + m_textSize.cx, position.bottom);
+			m_checkRectFull.OffsetRect(m_pos2Screen.x, m_pos2Screen.y);
+			{
+				Gdiplus::Graphics g(dc.m_hDC);
+				g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+				UIGraphics::DrawToggleSwitch(g, m_checkRect, *m_pEnable, m_bHighlightCheck, true, scale,
+					pal.Accent, RGB(14, 14, 18), RGB(52, 52, 60), RGB(120, 122, 132), RGB(200, 202, 210));
+			}
+			position.left = m_checkRect.right + HelpersGUI::ScaleToScreen(6);
+		}
+		dc.SetTextColor(bEnabled ? RGB(238, 238, 244) : RGB(148, 150, 158));
+		dc.DrawText(m_sName, (int)_tcslen(m_sName), &position, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+		int nYMid = position.top + ((position.bottom - position.top) >> 1);
+		int nXPos = position.right - m_nNumberWidth - HelpersGUI::ScaleToScreen(6);
+		m_nSliderStart = nXPos - m_nSliderLen;
+		int nDefaultX = ValueToSliderPos(m_dDefaultValue, m_nSliderStart, nXPos);
+		int nKnobX = ValueToSliderPos(*m_pValue, m_nSliderStart, nXPos);
+		{
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			UIGraphics::DrawPillSlider(g, m_nSliderStart, nXPos, nYMid, nDefaultX, nKnobX, scale,
+				RGB(72, 74, 84), pal.Accent, RGB(160, 164, 174),
+				RGB(38, 40, 48), m_bDragging ? RGB(255, 255, 255) : pal.Accent,
+				bEnabled, m_bHighlight, m_bDragging);
+		}
+		int nHitPad = HelpersGUI::ScaleToScreen(8);
+		m_sliderRect = CRect(m_nSliderStart - nHitPad, nYMid - nHitPad, nXPos + nHitPad, nYMid + nHitPad);
+		m_sliderRect.OffsetRect(m_pos2Screen.x, m_pos2Screen.y);
+		return;
+	}
 	dc.SetTextColor(bBlack ? 0 : m_bHighlightNumber ? CSettingsProvider::This().ColorHighlight() : CSettingsProvider::This().ColorGUI());
 	TCHAR buff[16]; _stprintf_s(buff, 16, _T("%.2f"), *m_pValue);
 	dc.DrawText(buff, (int)_tcslen(buff), &position, DT_VCENTER | DT_SINGLELINE | DT_RIGHT | DT_NOPREFIX);

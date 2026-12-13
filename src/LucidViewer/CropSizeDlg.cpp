@@ -63,6 +63,7 @@ LRESULT CCropSizeDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lP
 	m_edtHeight.SetWindowText(strHeight);
 
 	HelpersGUI::FitDialogToTexts(m_hWnd);
+	DarkUI::ApplyToWindow(m_hWnd);
 
 	return TRUE;
 }

@@ -45,6 +45,11 @@ static const CCommandItem s_commands[] = {
 	{ IDM_FULL_SCREEN_MODE, _T("Full screen mode"), _T("View") },
 	{ IDM_ALWAYS_ON_TOP, _T("Always on top"), _T("View") },
 	{ IDM_TOGGLE_TOOLBAR, _T("Toolbar"), _T("View") },
+	{ IDM_TOGGLE_COMPACT_TOOLBAR, _T("Compact toolbar"), _T("View") },
+	{ IDM_TOGGLE_CLASSIC_UI, _T("Classic interface"), _T("View") },
+	{ IDM_THEME_AUTO, _T("Theme: System (Auto)"), _T("View") },
+	{ IDM_THEME_DARK, _T("Theme: Dark"), _T("View") },
+	{ IDM_THEME_LIGHT, _T("Theme: Light"), _T("View") },
 	{ IDM_TOGGLE_STATUSBAR, _T("Status bar"), _T("View") },
 	{ IDM_TOGGLE_FILMSTRIP, _T("Thumbnail strip"), _T("View") },
 	{ IDM_TOGGLE_SIDEPANEL, _T("Information panel"), _T("View") },
@@ -55,6 +60,10 @@ static const CCommandItem s_commands[] = {
 
 	{ IDM_TOGGLE_EDITPANEL, _T("Edit image (brightness, contrast, colors)"), _T("Edit") },
 	{ IDM_AUTO_ENHANCE, _T("Auto enhance"), _T("Edit") },
+	{ IDM_PRESET_VIVID, _T("Preset: Vivid"), _T("Edit") },
+	{ IDM_PRESET_BW, _T("Preset: B&W"), _T("Edit") },
+	{ IDM_PRESET_WARM, _T("Preset: Warm"), _T("Edit") },
+	{ IDM_PRESET_COOL, _T("Preset: Cool"), _T("Edit") },
 	{ IDM_COMPARE_BEFORE_AFTER, _T("Compare before and after editing"), _T("Edit") },
 	{ IDM_RESET_PROCESSING, _T("Reset all values to the defaults"), _T("Edit") },
 	{ IDM_TOGGLE_CROP_TOOL, _T("Crop"), _T("Edit") },
@@ -297,6 +306,7 @@ int Show(HWND hParent, CKeyMap* pKeyMap) {
 
 	PopulateList(&state);
 	DarkUI::ApplyToWindow(state.hWnd);
+	DarkUI::SetRoundedCorners(state.hWnd);
 
 	::EnableWindow(hParent, FALSE);
 	::ShowWindow(state.hWnd, SW_SHOWNORMAL);

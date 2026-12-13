@@ -3,6 +3,9 @@
 #include "JPEGImage.h"
 #include "Helpers.h"
 #include "HelpersGUI.h"
+#include "SettingsProvider.h"
+#include "DarkUI.h"
+#include "UIGraphics.h"
 #include <math.h>
 
 // in 96 DPI
@@ -91,23 +94,34 @@ void CZoomNavigator::PaintZoomNavigator(CJPEGImage* pImage, const CRectF& visRec
 		bmInfo.bmiHeader.biCompression = BI_RGB;
 		dc.SetDIBitsToDevice(xDest, yDest, xSize, ySize, 0, 0, 0, ySize, pDIBData, 
 			&bmInfo, DIB_RGB_COLORS);
-		dc.SelectStockBrush(HOLLOW_BRUSH);
-		dc.SelectStockPen(WHITE_PEN);
-		HelpersGUI::DrawRectangle(dc, CRect(xDest - 1, yDest - 1, xDest + xSize + 1, yDest + ySize + 1));
 
 		CRect rectVisible(xDest + (int)(xSize*visRect.Left + 0.5f), yDest + (int)(ySize*visRect.Top + 0.5f),
 			xDest + (int)(xSize*visRect.Right + 0.5f), yDest + (int)(ySize*visRect.Bottom + 0.5f));
 
 		m_lastSectionRect = rectVisible;
 
-		rectVisible.InflateRect(1, 1);
-		dc.SelectStockPen(BLACK_PEN);
-		dc.Rectangle(&rectVisible);
-		rectVisible.InflateRect(-2, -2);
-		dc.Rectangle(&rectVisible);
-		rectVisible.InflateRect(1, 1);
-		dc.SelectStockPen(WHITE_PEN);
-		dc.Rectangle(&rectVisible);
+		if (!CSettingsProvider::This().ClassicUI()) {
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+			CRect cardRect(xDest - (int)scale, yDest - (int)scale, xDest + xSize + (int)scale, yDest + ySize + (int)scale);
+			UIGraphics::FillRoundRect(g, cardRect, CLR_INVALID, 4.0f * scale, RGB(255, 255, 255), max(1.5f, 1.5f * scale), 0, 140);
+			COLORREF accent = DarkUI::Colors().Accent;
+			UIGraphics::FillRoundRect(g, rectVisible, accent, 2.0f * scale, accent, max(2.0f, 2.0f * scale), 36, 240);
+		} else {
+			dc.SelectStockBrush(HOLLOW_BRUSH);
+			dc.SelectStockPen(WHITE_PEN);
+			HelpersGUI::DrawRectangle(dc, CRect(xDest - 1, yDest - 1, xDest + xSize + 1, yDest + ySize + 1));
+
+			rectVisible.InflateRect(1, 1);
+			dc.SelectStockPen(BLACK_PEN);
+			dc.Rectangle(&rectVisible);
+			rectVisible.InflateRect(-2, -2);
+			dc.Rectangle(&rectVisible);
+			rectVisible.InflateRect(1, 1);
+			dc.SelectStockPen(WHITE_PEN);
+			dc.Rectangle(&rectVisible);
+		}
 
 		m_lastNavigatorRect = CRect(xDest, yDest, xDest + xSize, yDest + ySize);
 		if (m_lastNavigatorRect.PtInRect(mousePt)) {

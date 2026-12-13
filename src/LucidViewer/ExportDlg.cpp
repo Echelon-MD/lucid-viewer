@@ -9,6 +9,7 @@
 #include "HelpersGUI.h"
 #include "Helpers.h"
 #include "NLS.h"
+#include "DarkUI.h"
 #include <commctrl.h>
 #include <math.h>
 
@@ -78,6 +79,7 @@ bool CExportDlg::DoModal() {
 		return false;
 	}
 	CreateControls();
+	DarkUI::ApplyToWindow(m_hWnd);
 	UpdateControls();
 	::EnableWindow(hParent, FALSE);
 	::ShowWindow(m_hWnd, SW_SHOWNORMAL);
@@ -271,6 +273,10 @@ bool CExportDlg::Export() {
 }
 
 LRESULT CALLBACK CExportDlg::WndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+	LRESULT lDarkRes = 0;
+	if (DarkUI::HandleWndProcMessage(hWnd, nMsg, wParam, lParam, lDarkRes)) {
+		return lDarkRes;
+	}
 	CExportDlg* pThis = (CExportDlg*)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
 	switch (nMsg) {
 		case WM_NCCREATE:

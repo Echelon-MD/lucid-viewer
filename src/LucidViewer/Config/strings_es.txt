@@ -1419,3 +1419,31 @@ Previous frame	Fotograma anterior
 Play / Pause	Reproducir / Pausar
 Next frame	Fotograma siguiente
 Playback speed	Velocidad de reproducción
+Main menu	Menú principal
+Commands	Comandos
+Compact toolbar	Barra compacta
+Classic interface	Interfaz clásica
+Classic interface enabled.	Interfaz clásica activada.
+Modern interface enabled.	Interfaz moderna activada.
+Theme	Tema
+System (Auto)	Sistema (Automático)
+Dark	Oscuro
+Light	Claro
+Theme: System (Auto)	Tema: Sistema (Automático)
+Theme: Dark	Tema: Oscuro
+Theme: Light	Tema: Claro
+Vivid	Vívido
+B&W	B/N
+Warm	Cálido
+Cool	Frío
+Preset: Vivid	Preajuste: Vívido
+Preset: B&W	Preajuste: Blanco y negro
+Preset: Warm	Preajuste: Cálido
+Preset: Cool	Preajuste: Frío
+Zoom level	Nivel de zoom
+Click to reset	Clic para restablecer
+Drag to resize panel (double click to reset)	Arrastra para redimensionar el panel (doble clic para restablecer)
+selected	seleccionados
+Pictures	Imágenes
+Downloads	Descargas
+PDF	PDF

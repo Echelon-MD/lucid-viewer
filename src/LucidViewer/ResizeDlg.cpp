@@ -66,6 +66,7 @@ LRESULT CResizeDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lPar
 	m_dLastPercent = sm_dPercents;
 
 	HelpersGUI::FitDialogToTexts(m_hWnd);
+	DarkUI::ApplyToWindow(m_hWnd);
 
 	return TRUE;
 }

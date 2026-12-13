@@ -4,8 +4,42 @@
 #include "Helpers.h"
 #include "SettingsProvider.h"
 
-#define WNDBUTTON_PANEL_HEIGHT 24
-#define WNDBUTTON_BORDER 1
+#define WNDBUTTON_PANEL_HEIGHT 28
+#define WNDBUTTON_BORDER 2
+
+static bool DrawModernWndGlyph(CDC& dc, const CRect& rect, wchar_t ch) {
+	if (CSettingsProvider::This().ClassicUI()) return false;
+	static int s_init = 0;
+	static LPCTSTR s_face = NULL;
+	if (s_init == 0) {
+		auto HasFace = [](LPCTSTR face) {
+			LOGFONT lf{ 0 }; lf.lfCharSet = DEFAULT_CHARSET; _tcscpy_s(lf.lfFaceName, LF_FACESIZE, face);
+			bool found = false; HDC h = ::GetDC(NULL);
+			::EnumFontFamiliesEx(h, &lf, [](const LOGFONT*, const TEXTMETRIC*, DWORD, LPARAM lp) -> int { *(bool*)lp = true; return 0; }, (LPARAM)&found, 0);
+			::ReleaseDC(NULL, h); return found;
+		};
+		if (HasFace(_T("Segoe Fluent Icons"))) { s_init = 1; s_face = _T("Segoe Fluent Icons"); }
+		else if (HasFace(_T("Segoe MDL2 Assets"))) { s_init = 2; s_face = _T("Segoe MDL2 Assets"); }
+		else s_init = -1;
+	}
+	if (s_init < 0) return false;
+	int nPx = max(10, (int)(min(rect.Width(), rect.Height()) * 0.52f + 0.5f));
+	static HFONT s_hFont = NULL;
+	static int s_px = 0;
+	if (s_hFont == NULL || s_px != nPx) {
+		if (s_hFont != NULL) ::DeleteObject(s_hFont);
+		LOGFONT lf{ 0 }; lf.lfHeight = -nPx; lf.lfCharSet = DEFAULT_CHARSET; lf.lfQuality = CLEARTYPE_QUALITY;
+		_tcscpy_s(lf.lfFaceName, LF_FACESIZE, s_face);
+		s_hFont = ::CreateFontIndirect(&lf); s_px = nPx;
+	}
+	if (s_hFont == NULL) return false;
+	HFONT hOld = dc.SelectFont(s_hFont);
+	wchar_t s[2] = { ch, 0 };
+	CRect r = rect;
+	dc.DrawText(s, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	dc.SelectFont(hOld);
+	return true;
+}
 
 /////////////////////////////////////////////////////////////////////////////////////////////
 // CWndButtonPanel
@@ -57,6 +91,7 @@ void CWndButtonPanel::RepositionAll() {
 }
 
 void CWndButtonPanel::PaintMinimizeBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernWndGlyph(dc, rect, 0xE921)) return;
 	CRect r = Helpers::InflateRect(rect, 0.3f);
 	CPoint p1(r.left, r.bottom-1);
 	dc.MoveTo(p1);
@@ -69,6 +104,7 @@ void CWndButtonPanel::PaintMinimizeBtn(void* pContext, const CRect& rect, CDC& d
 }
 
 void CWndButtonPanel::PaintRestoreBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernWndGlyph(dc, rect, 0xE923)) return;
 	CRect r = Helpers::InflateRect(rect, 0.25f);
 	int nXt = rect.left + (int)(rect.Width()*0.7f);
 	int nYt = rect.top + (int)(rect.Height()*0.4f);
@@ -96,6 +132,7 @@ void CWndButtonPanel::PaintRestoreBtn(void* pContext, const CRect& rect, CDC& dc
 }
 
 void CWndButtonPanel::PaintCloseBtn(void* pContext, const CRect& rect, CDC& dc) {
+	if (DrawModernWndGlyph(dc, rect, 0xE8BB)) return;
 	CRect r = Helpers::InflateRect(rect, 0.25f);
 
 	CPoint p1(r.left, r.top);

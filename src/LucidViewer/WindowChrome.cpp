@@ -6,6 +6,7 @@
 #include "FileList.h"
 #include "EXIFDisplayCtl.h"
 #include "EXIFDisplay.h"
+#include "EXIFReader.h"
 #include "ImageProcPanelCtl.h"
 #include "HistogramCorr.h"
 #include "SettingsProvider.h"
@@ -17,27 +18,32 @@
 #include "TimerEventIDs.h"
 #include "Annotations.h"
 #include "Share.h"
+#include "DarkUI.h"
+#include "CoreUtils.h"
 #include <shellapi.h>
 #include <math.h>
 #include <map>
 #include <process.h>
 
 // Sizes in pixels at 96 DPI
-static const int MENUBAR_HEIGHT = 28; // first row: menu titles
-static const int TOOLBAR_HEIGHT = 36; // second row: buttons
-static const int STATUSBAR_HEIGHT = 26;
-static const int ITEM_MARGIN = 4; // vertical margin of toolbar items
+static const int MENUBAR_HEIGHT = 28; // classic first row: menu titles
+static const int TOOLBAR_HEIGHT = 36; // classic second row: buttons
+static const int COMPACT_TOOLBAR_HEIGHT = 42; // modern single-row top bar
+static const int STATUSBAR_HEIGHT = 28;
+static const int ITEM_MARGIN = 5; // vertical margin of toolbar items
 static const int BUTTON_WIDTH = 34;
 static const int MENU_TITLE_PADDING = 10;
 static const int SEPARATOR_WIDTH = 11;
 static const int SIDE_PADDING = 14;
-static const int SIDE_HEADER_HEIGHT = 40;
-static const int SIDE_COLLAPSED_WIDTH = 34;
+static const int SIDE_HEADER_HEIGHT = 44;
+static const int SIDE_COLLAPSED_WIDTH = 36;
 static const int SIDE_BUTTON_HEIGHT = 28;
-static const int HISTOGRAM_HEIGHT = 96;
+static const int HISTOGRAM_HEIGHT = 100;
 static const int STATUS_MESSAGE_TIMEOUT = 6000; // ms
 static const int TOOLTIP_DELAY = 450; // ms
 static const int OVERFLOW_COMMAND = -1; // toolbar button showing the buttons that do not fit into the toolbar
+static const int MENU_BUTTON_COMMAND = -2; // compact toolbar hamburger menu button
+static const int STATUS_ZOOM_COMMAND = -3; // clickable zoom pill in status bar
 
 //////////////////////////////////////////////////////////////////////////////////////////////
 // Helpers
@@ -80,17 +86,20 @@ static DWORD GetWindowsBuildNumber() {
 	return info.dwBuildNumber;
 }
 
-// Dark title bar and dark popup menus. The menu part uses undocumented uxtheme functions that exist since Windows 10 1903.
-static void ApplyDarkMode(HWND hWnd, bool bDarkMode = true) {
+// Dark title bar, Win11 border tint and dark popup menus. The menu part uses undocumented uxtheme functions since Windows 10 1903.
+static void ApplyDarkMode(HWND hWnd, bool bDarkMode = true, COLORREF borderColor = CLR_INVALID) {
 	typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
-	HMODULE hDwm = ::LoadLibrary(_T("dwmapi.dll"));
-	if (hDwm != NULL) {
-		DwmSetWindowAttributeFn dwmSetWindowAttribute = (DwmSetWindowAttributeFn)::GetProcAddress(hDwm, "DwmSetWindowAttribute");
+	static HMODULE s_hDwm = ::LoadLibrary(_T("dwmapi.dll"));
+	if (s_hDwm != NULL) {
+		static DwmSetWindowAttributeFn dwmSetWindowAttribute = (DwmSetWindowAttributeFn)::GetProcAddress(s_hDwm, "DwmSetWindowAttribute");
 		if (dwmSetWindowAttribute != NULL) {
 			BOOL bDark = bDarkMode ? TRUE : FALSE;
 			const DWORD DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19;
 			if (FAILED(dwmSetWindowAttribute(hWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &bDark, sizeof(bDark)))) {
 				dwmSetWindowAttribute(hWnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, &bDark, sizeof(bDark));
+			}
+			if (borderColor != CLR_INVALID && GetWindowsBuildNumber() >= 22000) {
+				dwmSetWindowAttribute(hWnd, 34 /* DWMWA_BORDER_COLOR */, &borderColor, sizeof(borderColor));
 			}
 		}
 	}
@@ -101,11 +110,11 @@ static void ApplyDarkMode(HWND hWnd, bool bDarkMode = true) {
 	typedef int (WINAPI *SetPreferredAppModeFn)(int);
 	typedef BOOL (WINAPI *AllowDarkModeForWindowFn)(HWND, BOOL);
 	typedef void (WINAPI *FlushMenuThemesFn)();
-	HMODULE hUxTheme = ::LoadLibrary(_T("uxtheme.dll"));
-	if (hUxTheme != NULL) {
-		SetPreferredAppModeFn setPreferredAppMode = (SetPreferredAppModeFn)::GetProcAddress(hUxTheme, MAKEINTRESOURCEA(135));
-		AllowDarkModeForWindowFn allowDarkModeForWindow = (AllowDarkModeForWindowFn)::GetProcAddress(hUxTheme, MAKEINTRESOURCEA(133));
-		FlushMenuThemesFn flushMenuThemes = (FlushMenuThemesFn)::GetProcAddress(hUxTheme, MAKEINTRESOURCEA(136));
+	static HMODULE s_hUxTheme = ::LoadLibrary(_T("uxtheme.dll"));
+	if (s_hUxTheme != NULL) {
+		static SetPreferredAppModeFn setPreferredAppMode = (SetPreferredAppModeFn)::GetProcAddress(s_hUxTheme, MAKEINTRESOURCEA(135));
+		static AllowDarkModeForWindowFn allowDarkModeForWindow = (AllowDarkModeForWindowFn)::GetProcAddress(s_hUxTheme, MAKEINTRESOURCEA(133));
+		static FlushMenuThemesFn flushMenuThemes = (FlushMenuThemesFn)::GetProcAddress(s_hUxTheme, MAKEINTRESOURCEA(136));
 		if (setPreferredAppMode != NULL && allowDarkModeForWindow != NULL && flushMenuThemes != NULL) {
 			const int FORCE_DARK = 2, DEFAULT_MODE = 0;
 			setPreferredAppMode(bDarkMode ? FORCE_DARK : DEFAULT_MODE);
@@ -147,20 +156,11 @@ static CString FormatFileSize(__int64 nBytes) {
 }
 
 static void FillRoundRect(CDC& dc, const CRect& rect, COLORREF color, int nRadius, COLORREF borderColor = CLR_INVALID) {
-	CBrush brush;
-	brush.CreateSolidBrush(color);
-	HBRUSH hOldBrush = dc.SelectBrush(brush);
-	CPen pen;
-	HPEN hOldPen;
-	if (borderColor != CLR_INVALID) {
-		pen.CreatePen(PS_SOLID, max(1, HelpersGUI::ScaleToScreen(1)), borderColor);
-		hOldPen = dc.SelectPen(pen);
-	} else {
-		hOldPen = dc.SelectPen((HPEN)::GetStockObject(NULL_PEN));
-	}
-	dc.RoundRect(rect.left, rect.top, rect.right + (borderColor == CLR_INVALID ? 1 : 0), rect.bottom + (borderColor == CLR_INVALID ? 1 : 0), nRadius, nRadius);
-	dc.SelectPen(hOldPen);
-	dc.SelectBrush(hOldBrush);
+	if (rect.Width() <= 0 || rect.Height() <= 0) return;
+	Gdiplus::Graphics g(dc.m_hDC);
+	g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+	// GDI+ uses corner radius (half of GDI's ellipse diameter passed as nRadius)
+	UIGraphics::FillRoundRect(g, rect, color, max(1.0f, nRadius * 0.5f), borderColor, (float)max(1, HelpersGUI::ScaleToScreen(1)));
 }
 
 static void DrawHorizontalLine(CDC& dc, int nX1, int nX2, int nY, COLORREF color) {
@@ -231,6 +231,7 @@ private:
 	static unsigned __stdcall ThreadProc(void* pParam) {
 		CThumbnailCache* pThis = (CThumbnailCache*)pParam;
 		::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+		ULONGLONG nLastRedraw = 0;
 		while (!pThis->m_bStop) {
 			::WaitForSingleObject(pThis->m_hEvent, INFINITE);
 			for (;;) {
@@ -244,6 +245,7 @@ private:
 				::LeaveCriticalSection(&pThis->m_lock);
 				if (sFile.IsEmpty() || pThis->m_bStop) break;
 				HBITMAP hBitmap = Share::GetThumbnail(sFile, S(THUMBNAIL_SIZE));
+				bool bQueueEmpty = false;
 				::EnterCriticalSection(&pThis->m_lock);
 				if (pThis->m_cache.size() > 400) {
 					for (auto& entry : pThis->m_cache) {
@@ -252,8 +254,14 @@ private:
 					pThis->m_cache.clear();
 				}
 				pThis->m_cache[sFile] = hBitmap;
+				bQueueEmpty = pThis->m_queue.empty();
 				::LeaveCriticalSection(&pThis->m_lock);
-				::RedrawWindow(pThis->m_hWnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOERASE | RDW_NOINTERNALPAINT);
+				// Repaint only the non-client frame (never invalidate the client image canvas!) and coalesce bursts
+				ULONGLONG nNow = ::GetTickCount64();
+				if (bQueueEmpty || nNow - nLastRedraw >= 30) {
+					nLastRedraw = nNow;
+					::RedrawWindow(pThis->m_hWnd, NULL, NULL, RDW_FRAME | RDW_NOERASE | RDW_NOINTERNALPAINT);
+				}
 			}
 		}
 		::CoUninitialize();
@@ -272,16 +280,23 @@ CWindowChrome::CWindowChrome(CMainDlg* pMainDlg) {
 	m_bShowStatusBar = sp.ShowStatusBar();
 	m_bShowSidePanel = sp.ShowSidePanel();
 	m_bSideCollapsed = sp.SidePanelCollapsed();
+	m_bCompactToolbar = sp.CompactToolbar();
+	m_nSidePanelWidth96 = sp.SidePanelWidth();
 	m_eSideTab = (ESideTab)sp.SidePanelTab(); // the tab shown last time
 	m_bInfoMetadata = false;
-	m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverAnim = m_nHoverFilmstrip = -1;
+	m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverStatus = m_nHoverFilmstrip = -1;
+	m_bHoverSplitter = m_bHoverScrollbar = false;
 	m_nCachedFileSize = -1;
 	m_bTrackingMouse = false;
 	m_nSideScroll = 0;
 	m_nSideContentHeight = 0;
+	m_eDragMode = DRAG_NONE;
 	m_nDragSlider = -1;
+	m_nDragStartX = m_nDragStartY = m_nDragStartVal = 0;
 	m_hitOrigin = CPoint(0, 0);
 	m_bHoverFileDrag = false;
+	m_bLayoutDirty = true;
+	m_layoutClientRect = CRect(0, 0, 0, 0);
 	m_nFilmstripFirst = m_nFilmstripScrolledAt = -1;
 	m_dFilmstripPos = -1;
 	m_nFilmstripTarget = m_nFilmstripLastCount = 0;
@@ -291,19 +306,11 @@ CWindowChrome::CWindowChrome(CMainDlg* pMainDlg) {
 
 	ApplyTheme(false);
 
-	m_hFont = CreateUIFont(_T("Segoe UI"), S(12), FW_NORMAL);
-	m_hBoldFont = CreateUIFont(_T("Segoe UI"), S(13), FW_SEMIBOLD);
-	m_bHasIconFont = true;
-	LPCTSTR sIconFont = FontExists(_T("Segoe Fluent Icons")) ? _T("Segoe Fluent Icons") : FontExists(_T("Segoe MDL2 Assets")) ? _T("Segoe MDL2 Assets") : NULL;
-	if (sIconFont != NULL) {
-		m_hIconFont = CreateUIFont(sIconFont, S(16), FW_NORMAL);
-		m_hSmallIconFont = CreateUIFont(sIconFont, S(12), FW_NORMAL);
-	} else {
-		m_hIconFont = m_hSmallIconFont = NULL;
-		m_bHasIconFont = false;
-	}
+	m_hFont = m_hBoldFont = m_hSmallFont = m_hIconFont = m_hSmallIconFont = NULL;
+	m_bHasIconFont = false;
+	RecreateFonts();
 
-	// Menu titles, the command is the index of the menu (see CMainDlg::CreateMenuBarMenu())
+	// Menu titles for classic 2-row mode, the command is the index of the menu (see CMainDlg::CreateMenuBarMenu())
 	LPCTSTR menuTitles[] = { _T("File"), _T("Edit"), _T("View"), _T("Navigate"), _T("Tools"), _T("Help") };
 	for (int i = 0; i < sizeof(menuTitles) / sizeof(LPCTSTR); i++) {
 		CToolbarItem item = { IT_Menu, CNLS::GetString(menuTitles[i]), 0, i, NULL, false, false, CRect() };
@@ -312,6 +319,7 @@ CWindowChrome::CWindowChrome(CMainDlg* pMainDlg) {
 
 	struct ButtonDef { wchar_t Glyph; LPCTSTR Text; int Command; LPCTSTR Tooltip; bool Mirror; bool NeedsImage; };
 	const ButtonDef buttons[] = {
+		{ 0xE700, _T("Menu"), MENU_BUTTON_COMMAND, _T("Main menu"), false, false },
 		{ 0, _T(""), 0, NULL, false, false },
 		{ 0xE80F, _T("Home"), IDM_START_SCREEN, _T("Start screen"), false, false },
 		{ 0xF0E2, _T("Grid"), IDM_FOLDER_GRID, _T("Thumbnails of the folder"), false, true },
@@ -401,6 +409,7 @@ CWindowChrome::~CWindowChrome() {
 	}
 	::DeleteObject(m_hFont);
 	::DeleteObject(m_hBoldFont);
+	::DeleteObject(m_hSmallFont);
 	if (m_hIconFont != NULL) {
 		::DeleteObject(m_hIconFont);
 		::DeleteObject(m_hSmallIconFont);
@@ -409,6 +418,16 @@ CWindowChrome::~CWindowChrome() {
 
 bool CWindowChrome::IsEnabled() {
 	return !m_pMainDlg->IsFullScreenMode() && !m_pMainDlg->IsWindowBorderless();
+}
+
+bool CWindowChrome::IsCompactToolbar() const {
+	return m_bCompactToolbar && !CSettingsProvider::This().ClassicUI();
+}
+
+void CWindowChrome::SetCompactToolbar(bool bCompact) {
+	m_bCompactToolbar = bCompact;
+	CSettingsProvider::This().SaveCompactToolbar(bCompact);
+	UpdateFrame();
 }
 
 void CWindowChrome::SetShowToolbar(bool bShow) {
@@ -439,17 +458,55 @@ void CWindowChrome::SetSidePanelCollapsed(bool bCollapsed) {
 }
 
 void CWindowChrome::ApplyTheme(bool bChanged) {
-	if (CSettingsProvider::This().ChromeDarkTheme()) {
-		CColors dark = { RGB(28, 28, 30), RGB(22, 22, 24), RGB(38, 38, 43), RGB(48, 48, 54), RGB(236, 236, 240), RGB(152, 152, 162),
-			RGB(54, 54, 62), RGB(68, 68, 78), RGB(34, 64, 102), RGB(76, 163, 255) };
-		m_colors = dark;
-		ApplyDarkMode(m_pMainDlg->GetHWND(), true);
-	} else {
-		CColors light = { RGB(246, 246, 248), RGB(252, 252, 253), RGB(236, 238, 242), RGB(216, 218, 224), RGB(24, 24, 28), RGB(98, 102, 112),
-			RGB(224, 227, 234), RGB(206, 210, 220), RGB(206, 228, 250), RGB(0, 103, 192) };
-		m_colors = light;
-		if (bChanged) ApplyDarkMode(m_pMainDlg->GetHWND(), false);
+	DarkUI::RefreshTheme();
+	const DarkUI::CPalette& p = DarkUI::Colors();
+	m_colors.Background = p.Window;
+	m_colors.PanelBackground = p.Surface;
+	m_colors.ButtonBackground = p.Control;
+	m_colors.Border = p.Border;
+	m_colors.BorderStrong = p.BorderStrong;
+	m_colors.Text = p.Text;
+	m_colors.DimText = p.SubText;
+	m_colors.Hover = p.ControlHot;
+	m_colors.Pressed = p.ControlPressed;
+	m_colors.Checked = p.AccentSoft;
+	m_colors.Accent = p.Accent;
+	m_colors.AccentText = p.AccentText;
+	m_colors.Danger = p.Danger;
+	if (DarkUI::IsDark() || bChanged || GetWindowsBuildNumber() >= 22000) {
+		ApplyDarkMode(m_pMainDlg->GetHWND(), DarkUI::IsDark(), m_colors.Border);
 	}
+}
+
+void CWindowChrome::RecreateFonts() {
+	if (m_hFont != NULL) { ::DeleteObject(m_hFont); m_hFont = NULL; }
+	if (m_hBoldFont != NULL) { ::DeleteObject(m_hBoldFont); m_hBoldFont = NULL; }
+	if (m_hSmallFont != NULL) { ::DeleteObject(m_hSmallFont); m_hSmallFont = NULL; }
+	if (m_hIconFont != NULL) { ::DeleteObject(m_hIconFont); m_hIconFont = NULL; }
+	if (m_hSmallIconFont != NULL) { ::DeleteObject(m_hSmallIconFont); m_hSmallIconFont = NULL; }
+	m_hFont = CreateUIFont(_T("Segoe UI"), S(12), FW_NORMAL);
+	m_hBoldFont = CreateUIFont(_T("Segoe UI"), S(13), FW_SEMIBOLD);
+	m_hSmallFont = CreateUIFont(_T("Segoe UI"), S(11), FW_SEMIBOLD);
+	m_bHasIconFont = true;
+	LPCTSTR sIconFont = FontExists(_T("Segoe Fluent Icons")) ? _T("Segoe Fluent Icons") : FontExists(_T("Segoe MDL2 Assets")) ? _T("Segoe MDL2 Assets") : NULL;
+	if (sIconFont != NULL) {
+		m_hIconFont = CreateUIFont(sIconFont, S(16), FW_NORMAL);
+		m_hSmallIconFont = CreateUIFont(sIconFont, S(12), FW_NORMAL);
+	} else {
+		m_bHasIconFont = false;
+	}
+}
+
+void CWindowChrome::OnDpiChanged() {
+	RecreateFonts();
+	m_toolbarSurface.Release();
+	m_statusSurface.Release();
+	m_sideSurface.Release();
+	if (m_hTooltip != NULL) {
+		::SendMessage(m_hTooltip, TTM_SETMAXTIPWIDTH, 0, S(400));
+	}
+	UpdateFrame();
+	Paint();
 }
 
 void CWindowChrome::ApplySettings() {
@@ -466,6 +523,8 @@ void CWindowChrome::ApplySettings() {
 	m_bShowStatusBar = sp.ShowStatusBar();
 	m_bShowSidePanel = sp.ShowSidePanel();
 	m_bShowFilmstrip = sp.ShowFilmstrip();
+	m_bCompactToolbar = sp.CompactToolbar();
+	m_nSidePanelWidth96 = sp.SidePanelWidth();
 	m_nSideScroll = 0;
 	UpdateFrame();
 	::RedrawWindow(m_pMainDlg->GetHWND(), NULL, NULL, RDW_INVALIDATE | RDW_FRAME | RDW_NOERASE);
@@ -493,12 +552,14 @@ CSize CWindowChrome::GetExtraSize() {
 void CWindowChrome::SyncBorderSize() {
 	Helpers::SetAdditionalBorderSize(IsEnabled() ? GetExtraSize() : CSize(0, 0));
 	// the mouse leaves the toolbar without notification when the window mode changes
-	m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverAnim = m_nHoverFilmstrip = -1;
+	m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverStatus = m_nHoverFilmstrip = -1;
+	m_bHoverSplitter = m_bHoverScrollbar = false;
 	m_bTrackingMouse = false;
 	HideTooltip();
 }
 
 void CWindowChrome::UpdateFrame() {
+	m_bLayoutDirty = true;
 	SyncBorderSize();
 	::SetWindowPos(m_pMainDlg->GetHWND(), NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 	::InvalidateRect(m_pMainDlg->GetHWND(), NULL, FALSE);
@@ -520,8 +581,12 @@ void CWindowChrome::OnNCCalcSize(RECT* pClientRect) {
 }
 
 void CWindowChrome::Paint() {
+	PaintParts(PART_ALL);
+}
+
+void CWindowChrome::PaintParts(unsigned nPartMask) {
 	HWND hWnd = m_pMainDlg->GetHWND();
-	if (!IsEnabled() || ::IsIconic(hWnd)) {
+	if (!IsEnabled() || ::IsIconic(hWnd) || nPartMask == 0) {
 		return;
 	}
 	UpdateLayout();
@@ -529,17 +594,29 @@ void CWindowChrome::Paint() {
 	if (hWindowDC == NULL) {
 		return;
 	}
+	struct CSurfaceDC {
+		CDC dc;
+		CSurfaceDC(HDC h) { dc.Attach(h); }
+		~CSurfaceDC() { dc.Detach(); }
+	};
 	CRect parts[3] = { m_toolbarRect, m_statusBarRect, m_sidePanelRect };
+	unsigned masks[3] = { PART_TOOLBAR, PART_STATUS, PART_SIDE };
+	UIGraphics::CCachedSurface* surfaces[3] = { &m_toolbarSurface, &m_statusSurface, &m_sideSurface };
 	for (int i = 0; i < 3; i++) {
+		if ((nPartMask & masks[i]) == 0) {
+			continue;
+		}
 		const CRect& rect = parts[i];
 		if (rect.IsRectEmpty()) {
 			continue;
 		}
-		CDC memDC;
-		memDC.CreateCompatibleDC(hWindowDC);
-		CBitmap bitmap;
-		bitmap.CreateCompatibleBitmap(hWindowDC, rect.Width(), rect.Height());
-		HBITMAP hOldBitmap = memDC.SelectBitmap(bitmap);
+		HDC hCached = surfaces[i]->Prepare(hWindowDC, rect.Width(), rect.Height());
+		if (hCached == NULL) {
+			continue;
+		}
+		CSurfaceDC surface(hCached);
+		CDC& memDC = surface.dc;
+		::SelectClipRgn(hCached, NULL);
 		memDC.SetViewportOrg(-rect.left, -rect.top);
 		memDC.SetBkMode(TRANSPARENT);
 		if (i == 0) {
@@ -551,11 +628,20 @@ void CWindowChrome::Paint() {
 		} else {
 			PaintSidePanel(memDC);
 		}
+		::SelectClipRgn(hCached, NULL);
 		memDC.SetViewportOrg(0, 0);
 		::BitBlt(hWindowDC, rect.left, rect.top, rect.Width(), rect.Height(), memDC, 0, 0, SRCCOPY);
-		memDC.SelectBitmap(hOldBitmap);
 	}
 	::ReleaseDC(hWnd, hWindowDC);
+}
+
+bool CWindowChrome::IsOnSideSplitter(CPoint ptWindow) {
+	if (!IsSidePanelExpanded() || m_sidePanelRect.IsRectEmpty()) {
+		return false;
+	}
+	int nHalf = max(4, S(4));
+	return ptWindow.y >= m_sidePanelRect.top && ptWindow.y <= m_sidePanelRect.bottom &&
+		abs(ptWindow.x - m_sidePanelRect.left) <= nHalf;
 }
 
 LRESULT CWindowChrome::HitTest(CPoint ptScreen) {
@@ -564,16 +650,57 @@ LRESULT CWindowChrome::HitTest(CPoint ptScreen) {
 	}
 	UpdateLayout();
 	CPoint pt = ScreenToWindow(ptScreen);
+	if (IsOnSideSplitter(pt)) {
+		return HT_CHROME;
+	}
 	if (m_toolbarRect.PtInRect(pt)) {
 		return (FindItem(pt) >= 0) ? HT_CHROME : HTCAPTION; // empty toolbar area moves the window
 	}
 	if (m_statusBarRect.PtInRect(pt)) {
-		return (IsInFileDragArea(pt) || GetFilmstripRect().PtInRect(pt) || FindAnimButton(pt) >= 0) ? HT_CHROME : HTCAPTION;
+		return (IsInFileDragArea(pt) || GetFilmstripRect().PtInRect(pt) || FindStatusButton(pt) >= 0) ? HT_CHROME : HTCAPTION;
 	}
 	if (m_sidePanelRect.PtInRect(pt)) {
 		return HT_CHROME;
 	}
 	return 0;
+}
+
+LPCTSTR CWindowChrome::GetCursor(CPoint ptScreen) {
+	if (!IsEnabled()) {
+		return IDC_ARROW;
+	}
+	if (m_eDragMode == DRAG_SPLITTER) {
+		return IDC_SIZEWE;
+	}
+	if (m_eDragMode == DRAG_SLIDER) {
+		return IDC_HAND;
+	}
+	if (m_eDragMode == DRAG_SCROLLBAR) {
+		return IDC_ARROW;
+	}
+	CPoint pt = ScreenToWindow(ptScreen);
+	if (IsOnSideSplitter(pt)) {
+		return IDC_SIZEWE;
+	}
+	int nItem = FindItem(pt);
+	if (nItem >= 0 && IsItemEnabled(m_items[nItem])) {
+		return IDC_HAND;
+	}
+	if (m_statusBarRect.PtInRect(pt)) {
+		if (FindStatusButton(pt) >= 0 || FindFilmstripHit(pt) != -1) {
+			return IDC_HAND;
+		}
+		return IDC_ARROW;
+	}
+	if (m_sidePanelRect.PtInRect(pt)) {
+		if (!m_sideScrollTrackRect.IsRectEmpty() && pt.x >= m_sideScrollTrackRect.left - S(4) && pt.y >= m_sideScrollTrackRect.top) {
+			return IDC_ARROW;
+		}
+		if (FindSideHit(pt) >= 0) {
+			return IDC_HAND;
+		}
+	}
+	return IDC_ARROW;
 }
 
 void CWindowChrome::OnNCMouseMove(CPoint ptScreen) {
@@ -586,14 +713,18 @@ void CWindowChrome::OnNCMouseMove(CPoint ptScreen) {
 	}
 	UpdateLayout();
 	CPoint pt = ScreenToWindow(ptScreen);
-	int nItem = FindItem(pt);
+	bool bSplitter = IsOnSideSplitter(pt);
+	bool bScrollbar = !bSplitter && !m_sideScrollTrackRect.IsRectEmpty() &&
+		pt.x >= m_sideScrollTrackRect.left - S(5) && pt.x <= m_sidePanelRect.right &&
+		pt.y >= m_sideScrollTrackRect.top && pt.y <= m_sideScrollTrackRect.bottom;
+	int nItem = (!bSplitter && !bScrollbar) ? FindItem(pt) : -1;
 	if (nItem >= 0 && !IsItemEnabled(m_items[nItem])) {
 		nItem = -1;
 	}
-	int nSide = (nItem < 0 && m_sidePanelRect.PtInRect(pt)) ? FindSideHit(pt) : -1;
-	int nAnim = (nItem < 0 && nSide < 0 && m_statusBarRect.PtInRect(pt)) ? FindAnimButton(pt) : -1;
-	int nFilmstrip = (nItem < 0 && nSide < 0 && nAnim < 0 && GetFilmstripRect().PtInRect(pt)) ? FindFilmstripHit(pt) : -1;
-	bool bFileDrag = IsInFileDragArea(pt);
+	int nSide = (!bSplitter && !bScrollbar && nItem < 0 && m_sidePanelRect.PtInRect(pt)) ? FindSideHit(pt) : -1;
+	int nStatus = (!bSplitter && !bScrollbar && nItem < 0 && nSide < 0 && m_statusBarRect.PtInRect(pt)) ? FindStatusButton(pt) : -1;
+	int nFilmstrip = (!bSplitter && !bScrollbar && nItem < 0 && nSide < 0 && nStatus < 0 && GetFilmstripRect().PtInRect(pt)) ? FindFilmstripHit(pt) : -1;
+	bool bFileDrag = IsInFileDragArea(pt) && nStatus < 0;
 	if (bFileDrag != m_bHoverFileDrag) {
 		m_bHoverFileDrag = bFileDrag;
 		if (bFileDrag) {
@@ -603,23 +734,41 @@ void CWindowChrome::OnNCMouseMove(CPoint ptScreen) {
 			HideTooltip();
 		}
 	}
-	if (nItem != m_nHoverItem || nSide != m_nHoverSide || nAnim != m_nHoverAnim || nFilmstrip != m_nHoverFilmstrip) {
+	if (nItem != m_nHoverItem || nSide != m_nHoverSide || nStatus != m_nHoverStatus || nFilmstrip != m_nHoverFilmstrip ||
+		bSplitter != m_bHoverSplitter || bScrollbar != m_bHoverScrollbar) {
+		unsigned nDirty = 0;
+		if (nItem != m_nHoverItem) nDirty |= PART_TOOLBAR | PART_STATUS; // toolbar hover updates status bar hint text
+		if (nStatus != m_nHoverStatus || nFilmstrip != m_nHoverFilmstrip) nDirty |= PART_STATUS;
+		if (nSide != m_nHoverSide || bSplitter != m_bHoverSplitter || bScrollbar != m_bHoverScrollbar) nDirty |= PART_SIDE;
 		m_nHoverItem = nItem;
 		m_nHoverSide = nSide;
-		m_nHoverAnim = nAnim;
+		m_nHoverStatus = nStatus;
 		m_nHoverFilmstrip = nFilmstrip;
-		if (nItem >= 0 && m_items[nItem].Tooltip != NULL) {
+		m_bHoverSplitter = bSplitter;
+		m_bHoverScrollbar = bScrollbar;
+		if (bSplitter) {
+			CRect tipAnchor(m_sidePanelRect.left - S(4), pt.y, m_sidePanelRect.left + S(4), pt.y + S(8));
+			ScheduleTooltip(CNLS::GetString(_T("Drag to resize panel (double click to reset)")), tipAnchor);
+		} else if (nItem >= 0 && m_items[nItem].Tooltip != NULL) {
 			ScheduleTooltip(GetTooltipText(m_items[nItem].Tooltip, m_items[nItem].Type == IT_Button ? m_items[nItem].Command : 0), m_items[nItem].Rect);
 		} else if (nSide >= 0 && m_sideHits[nSide].Tooltip != NULL) {
 			ScheduleTooltip(CNLS::GetString(m_sideHits[nSide].Tooltip), m_sideHits[nSide].Rect);
-		} else if (nAnim >= 0 && m_animButtons[nAnim].Tooltip != NULL) {
-			CRect tipAnchor = m_animButtons[nAnim].Rect;
+		} else if (nStatus >= 0 && m_statusButtons[nStatus].Tooltip != NULL) {
+			CRect tipAnchor = m_statusButtons[nStatus].Rect;
 			tipAnchor.OffsetRect(0, -S(30));
-			ScheduleTooltip(CNLS::GetString(m_animButtons[nAnim].Tooltip), tipAnchor);
+			ScheduleTooltip(GetTooltipText(m_statusButtons[nStatus].Tooltip,
+				m_statusButtons[nStatus].Command > 0 ? m_statusButtons[nStatus].Command : 0), tipAnchor);
+		} else if (nFilmstrip >= 0 && nFilmstrip < (int)m_filmstripCells.size()) {
+			CString sFull = m_filmstripCells[nFilmstrip].second;
+			int nSlash = sFull.ReverseFind(_T('\\'));
+			CString sName = (nSlash >= 0) ? sFull.Mid(nSlash + 1) : sFull;
+			CRect tipAnchor = m_filmstripCells[nFilmstrip].first;
+			tipAnchor.OffsetRect(0, -S(30));
+			ScheduleTooltip(sName, tipAnchor);
 		} else {
 			HideTooltip();
 		}
-		Paint();
+		PaintParts(nDirty);
 	}
 }
 
@@ -632,9 +781,12 @@ bool CWindowChrome::IsInFileDragArea(CPoint ptWindow) {
 void CWindowChrome::OnNCMouseLeave() {
 	m_bTrackingMouse = false;
 	m_bHoverFileDrag = false;
+	m_bLayoutDirty = true;
+	m_layoutClientRect = CRect(0, 0, 0, 0);
 	HideTooltip();
-	if (m_nHoverItem >= 0 || m_nPressedItem >= 0 || m_nHoverSide >= 0 || m_nHoverAnim >= 0 || m_nHoverFilmstrip != -1) {
-		m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverAnim = m_nHoverFilmstrip = -1;
+	if (m_nHoverItem >= 0 || m_nPressedItem >= 0 || m_nHoverSide >= 0 || m_nHoverStatus >= 0 || m_nHoverFilmstrip != -1 || m_bHoverSplitter || m_bHoverScrollbar) {
+		m_nHoverItem = m_nPressedItem = m_nHoverSide = m_nHoverStatus = m_nHoverFilmstrip = -1;
+		m_bHoverSplitter = m_bHoverScrollbar = false;
 		Paint();
 	}
 }
@@ -643,7 +795,40 @@ void CWindowChrome::OnNCLButtonDown(CPoint ptScreen, bool bDoubleClick) {
 	HideTooltip();
 	UpdateLayout();
 	CPoint pt = ScreenToWindow(ptScreen);
+	if (IsOnSideSplitter(pt)) {
+		if (bDoubleClick) {
+			m_nSidePanelWidth96 = 290;
+			CSettingsProvider::This().SaveSidePanelWidth(m_nSidePanelWidth96);
+			UpdateFrame();
+		} else {
+			m_eDragMode = DRAG_SPLITTER;
+			m_nDragStartX = ptScreen.x;
+			m_nDragStartVal = m_nSidePanelWidth96;
+			::SetCapture(m_pMainDlg->GetHWND());
+			Paint();
+		}
+		return;
+	}
 	if (m_sidePanelRect.PtInRect(pt)) {
+		if (!m_sideScrollTrackRect.IsRectEmpty() &&
+			pt.x >= m_sideScrollTrackRect.left - S(5) && pt.x <= m_sidePanelRect.right &&
+			pt.y >= m_sideScrollTrackRect.top && pt.y <= m_sideScrollTrackRect.bottom) {
+			int nVisibleHeight = m_sidePanelRect.Height() - S(SIDE_HEADER_HEIGHT);
+			int nMaxScroll = max(0, m_nSideContentHeight - nVisibleHeight);
+			if (nMaxScroll > 0) {
+				if (!m_sideScrollThumbRect.PtInRect(pt)) {
+					int nTrackSpan = max(1, m_sideScrollTrackRect.Height() - m_sideScrollThumbRect.Height());
+					int nTargetY = pt.y - m_sideScrollTrackRect.top - m_sideScrollThumbRect.Height() / 2;
+					m_nSideScroll = max(0, min(nMaxScroll, (int)((__int64)nTargetY * nMaxScroll / nTrackSpan)));
+				}
+				m_eDragMode = DRAG_SCROLLBAR;
+				m_nDragStartY = ptScreen.y;
+				m_nDragStartVal = m_nSideScroll;
+				::SetCapture(m_pMainDlg->GetHWND());
+				Paint();
+				return;
+			}
+		}
 		int nHit = FindSideHit(pt);
 		if (nHit >= 0) {
 			CSideHit hit = m_sideHits[nHit]; // copy, painting rebuilds the list
@@ -665,23 +850,30 @@ void CWindowChrome::OnNCLButtonDown(CPoint ptScreen, bool bDoubleClick) {
 		}
 		return;
 	}
-	if (IsInFileDragArea(pt)) {
-		m_bHoverFileDrag = false;
-		Share::DragFile(m_pMainDlg->GetHWND(), m_pMainDlg->GetFileList()->Current());
-		return;
-	}
-	for (const auto& animBtn : m_animButtons) {
-		if (animBtn.Rect.PtInRect(pt)) {
-			m_pMainDlg->ExecuteCommand(animBtn.Command);
+	for (const auto& statusBtn : m_statusButtons) {
+		if (statusBtn.Rect.PtInRect(pt)) {
+			if (statusBtn.Command == STATUS_ZOOM_COMMAND) {
+				int nCmd = TrackZoomMenu(statusBtn.Rect);
+				if (nCmd != 0) m_pMainDlg->ExecuteCommand(nCmd);
+			} else {
+				m_pMainDlg->ExecuteCommand(statusBtn.Command);
+			}
 			Paint();
 			return;
 		}
+	}
+	if (IsInFileDragArea(pt)) {
+		m_bHoverFileDrag = false;
+	m_bLayoutDirty = true;
+	m_layoutClientRect = CRect(0, 0, 0, 0);
+		Share::DragFile(m_pMainDlg->GetHWND(), m_pMainDlg->GetFileList()->Current());
+		return;
 	}
 	int nItem = FindItem(pt);
 	if (nItem < 0 || !IsItemEnabled(m_items[nItem])) {
 		return;
 	}
-	if (m_items[nItem].Type == IT_Menu) {
+	if (m_items[nItem].Type == IT_Menu || m_items[nItem].Command == MENU_BUTTON_COMMAND) {
 		ExecuteItem(nItem); // menus open on mouse down like the standard Windows menu bar
 	} else {
 		m_nPressedItem = nItem;
@@ -708,12 +900,13 @@ void CWindowChrome::ScrollFilmstrip(int nCells) {
 	nFirst = max(0, min(nFirst, m_nFilmstripCount - m_nFilmstripVisible));
 	m_nFilmstripFirst = max(0, min(nFirst + nCells, m_nFilmstripCount - m_nFilmstripVisible));
 	m_nFilmstripScrolledAt = nCurrent;
-	Paint();
+	PaintParts(PART_STATUS);
 }
 
 bool CWindowChrome::OnMouseWheel(CPoint ptScreen, int nDelta) {
 	UpdateLayout();
-	if (m_bShowFilmstrip && GetFilmstripRect().PtInRect(ScreenToWindow(ptScreen))) {
+	CPoint pt = ScreenToWindow(ptScreen);
+	if (m_bShowFilmstrip && GetFilmstripRect().PtInRect(pt)) {
 		// the wheel scrolls the thumbnails, the image stays
 		ScrollFilmstrip(nDelta > 0 ? -3 : 3);
 		return true;
@@ -721,15 +914,36 @@ bool CWindowChrome::OnMouseWheel(CPoint ptScreen, int nDelta) {
 	if (!IsSidePanelExpanded()) {
 		return false;
 	}
-	UpdateLayout();
-	if (!m_sidePanelRect.PtInRect(ScreenToWindow(ptScreen))) {
+	if (!m_sidePanelRect.PtInRect(pt)) {
 		return false;
+	}
+	// Shift + wheel on a hovered edit slider nudges its value in fine increments
+	if (m_eSideTab == TAB_EDIT && (::GetKeyState(VK_SHIFT) & 0x8000) != 0 && m_pMainDlg->GetCurrentImage() != NULL) {
+		int nHit = FindSideHit(pt);
+		if (nHit >= 0 && m_sideHits[nHit].Type == SH_Slider) {
+			int nSlider = m_sideHits[nHit].Value;
+			const CSideSlider& slider = m_sliders[nSlider];
+			if (IsSliderGroupEnabled(slider.Group)) {
+				CImageProcessingParams* pParams = m_pMainDlg->GetImageProcessingParams();
+				double dPos = SliderToPosition(slider, pParams->*slider.Value);
+				dPos = max(0.0, min(1.0, dPos + (nDelta > 0 ? 0.02 : -0.02)));
+				double dVal = PositionToSlider(slider, dPos);
+				if (fabs(SliderToPosition(slider, GetSliderDefault(slider)) - dPos) < 0.012) {
+					dVal = GetSliderDefault(slider);
+				}
+				m_pMainDlg->PushUndo(false);
+				pParams->*slider.Value = dVal;
+				m_pMainDlg->OnImageProcessingChanged();
+				Paint();
+				return true;
+			}
+		}
 	}
 	int nVisibleHeight = m_sidePanelRect.Height() - S(SIDE_HEADER_HEIGHT);
 	int nMaxScroll = max(0, m_nSideContentHeight - nVisibleHeight);
 	m_nSideScroll = max(0, min(nMaxScroll, m_nSideScroll - nDelta * S(48) / WHEEL_DELTA));
 	HideTooltip();
-	Paint();
+	PaintParts(PART_SIDE);
 	return true;
 }
 
@@ -767,13 +981,37 @@ bool CWindowChrome::OnTimer(int nTimerId) {
 }
 
 void CWindowChrome::OnDragMove(CPoint ptScreen) {
-	if (m_nDragSlider >= 0) {
+	if (m_eDragMode == DRAG_SLIDER && m_nDragSlider >= 0) {
 		SetSliderFromPosition(m_nDragSlider, ScreenToWindow(ptScreen).x);
+	} else if (m_eDragMode == DRAG_SPLITTER) {
+		double dScale = max(0.5, HelpersGUI::ScreenScaling);
+		int nDelta96 = (int)((m_nDragStartX - ptScreen.x) / dScale);
+		int nWinW96 = (int)(m_windowRect.Width() / dScale);
+		int nClamped = CoreUtils::ClampSidePanelWidth(m_nDragStartVal + nDelta96, nWinW96);
+		if (nClamped != m_nSidePanelWidth96) {
+			m_nSidePanelWidth96 = nClamped;
+			UpdateFrame();
+		}
+	} else if (m_eDragMode == DRAG_SCROLLBAR) {
+		int nVisibleHeight = m_sidePanelRect.Height() - S(SIDE_HEADER_HEIGHT);
+		int nMaxScroll = max(0, m_nSideContentHeight - nVisibleHeight);
+		int nTrackSpan = max(1, m_sideScrollTrackRect.Height() - m_sideScrollThumbRect.Height());
+		int nDeltaScroll = (int)((__int64)(ptScreen.y - m_nDragStartY) * nMaxScroll / nTrackSpan);
+		int nNewScroll = max(0, min(nMaxScroll, m_nDragStartVal + nDeltaScroll));
+		if (nNewScroll != m_nSideScroll) {
+			m_nSideScroll = nNewScroll;
+			PaintParts(PART_SIDE);
+		}
 	}
 }
 
 void CWindowChrome::EndDrag() {
-	if (m_nDragSlider >= 0) m_pMainDlg->EndEdit();
+	if (m_eDragMode == DRAG_SLIDER && m_nDragSlider >= 0) {
+		m_pMainDlg->EndEdit();
+	} else if (m_eDragMode == DRAG_SPLITTER) {
+		CSettingsProvider::This().SaveSidePanelWidth(m_nSidePanelWidth96);
+	}
+	m_eDragMode = DRAG_NONE;
 	m_nDragSlider = -1;
 	Paint();
 }
@@ -781,7 +1019,7 @@ void CWindowChrome::EndDrag() {
 void CWindowChrome::ShowMessage(LPCTSTR sMessage) {
 	m_sMessage = sMessage;
 	::SetTimer(m_pMainDlg->GetHWND(), STATUSBAR_MESSAGE_TIMER_EVENT_ID, STATUS_MESSAGE_TIMEOUT, NULL);
-	Paint();
+	PaintParts(PART_STATUS);
 }
 
 int CWindowChrome::TrackConvertMenu() {
@@ -811,7 +1049,7 @@ int CWindowChrome::TrackOverflowMenu(const CRect& rectButton) {
 	HMENU hMenu = ::CreatePopupMenu();
 	bool bLastWasSeparator = true;
 	for (const CToolbarItem& item : m_items) {
-		if (!item.Rect.IsRectEmpty() || item.Command == OVERFLOW_COMMAND || item.Type == IT_Menu) {
+		if (!item.Rect.IsRectEmpty() || item.Command == OVERFLOW_COMMAND || item.Command == MENU_BUTTON_COMMAND || item.Type == IT_Menu) {
 			continue;
 		}
 		if (item.Type == IT_Separator) {
@@ -833,7 +1071,51 @@ int CWindowChrome::TrackOverflowMenu(const CRect& rectButton) {
 	return nCommand;
 }
 
-int CWindowChrome::ToolbarHeight() { return S(MENUBAR_HEIGHT) + S(TOOLBAR_HEIGHT); }
+int CWindowChrome::TrackCombinedMainMenu(const CRect& rectButton) {
+	HMENU hRoot = ::CreatePopupMenu();
+	LPCTSTR menuTitles[] = { _T("File"), _T("Edit"), _T("View"), _T("Navigate"), _T("Tools"), _T("Help") };
+	for (int i = 0; i < 6; i++) {
+		HMENU hSub = m_pMainDlg->CreateMenuBarMenu(i);
+		if (hSub != NULL) {
+			::AppendMenu(hRoot, MF_POPUP | MF_STRING, (UINT_PTR)hSub, CNLS::GetString(menuTitles[i]));
+		}
+	}
+	::AppendMenu(hRoot, MF_SEPARATOR, 0, NULL);
+	CString sCmd = CNLS::GetString(_T("Command palette..."));
+	CString sCmdKey = (m_pMainDlg->GetKeyMap() != NULL) ? m_pMainDlg->GetKeyMap()->GetKeyStringForCommand(IDM_COMMAND_PALETTE) : CString();
+	if (!sCmdKey.IsEmpty()) sCmd += _T("\t") + sCmdKey;
+	::AppendMenu(hRoot, MF_STRING, IDM_COMMAND_PALETTE, sCmd);
+	::AppendMenu(hRoot, MF_STRING, IDM_SETTINGS, CNLS::GetString(_T("Settings...")));
+
+	int nCommand = m_pMainDlg->TrackPopupMenu(CPoint(m_windowRect.left + rectButton.left, m_windowRect.top + rectButton.bottom), hRoot);
+	::DestroyMenu(hRoot);
+	return nCommand;
+}
+
+int CWindowChrome::TrackZoomMenu(const CRect& rectButton) {
+	HMENU hMenu = ::CreatePopupMenu();
+	double dZoom = m_pMainDlg->GetZoom();
+	int nPct = (int)(dZoom * 100.0 + 0.5);
+	::AppendMenu(hMenu, MF_STRING, IDM_FIT_TO_SCREEN, CNLS::GetString(_T("Fit to screen")));
+	::AppendMenu(hMenu, MF_STRING, IDM_FILL_WITH_CROP, CNLS::GetString(_T("Fill with crop")));
+	::AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
+	const struct { int Pct; int Cmd; } levels[] = {
+		{ 25, IDM_ZOOM_25 }, { 50, IDM_ZOOM_50 }, { 100, IDM_ZOOM_100 }, { 200, IDM_ZOOM_200 }, { 400, IDM_ZOOM_400 }
+	};
+	for (const auto& lv : levels) {
+		CString sLabel;
+		sLabel.Format(_T("%d %%"), lv.Pct);
+		UINT uFlags = MF_STRING | (abs(nPct - lv.Pct) <= 1 ? MF_CHECKED : 0);
+		::AppendMenu(hMenu, uFlags, lv.Cmd, sLabel);
+	}
+	int nCommand = m_pMainDlg->TrackPopupMenu(CPoint(m_windowRect.left + rectButton.left, m_windowRect.top + rectButton.top), hMenu);
+	::DestroyMenu(hMenu);
+	return nCommand;
+}
+
+int CWindowChrome::ToolbarHeight() {
+	return IsCompactToolbar() ? S(COMPACT_TOOLBAR_HEIGHT) : (S(MENUBAR_HEIGHT) + S(TOOLBAR_HEIGHT));
+}
 int CWindowChrome::StatusBarHeight() { return S(STATUSBAR_HEIGHT) + (m_bShowFilmstrip ? S(FILMSTRIP_HEIGHT) : 0); }
 
 CRect CWindowChrome::GetFilmstripRect() {
@@ -848,7 +1130,7 @@ void CWindowChrome::SetShowFilmstrip(bool bShow) {
 	CSettingsProvider::This().SaveShowFilmstrip(bShow);
 	UpdateFrame();
 }
-int CWindowChrome::SidePanelWidth() { return m_bSideCollapsed ? S(SIDE_COLLAPSED_WIDTH) : S(CSettingsProvider::This().SidePanelWidth()); }
+int CWindowChrome::SidePanelWidth() { return m_bSideCollapsed ? S(SIDE_COLLAPSED_WIDTH) : S(m_nSidePanelWidth96); }
 
 CPoint CWindowChrome::ScreenToWindow(CPoint ptScreen) {
 	return CPoint(ptScreen.x - m_windowRect.left, ptScreen.y - m_windowRect.top);
@@ -897,67 +1179,160 @@ void CWindowChrome::UpdateLayout() {
 	::ClientToScreen(hWnd, &clientOrigin);
 	CRect client(CPoint(clientOrigin.x - m_windowRect.left, clientOrigin.y - m_windowRect.top), clientRect.Size());
 
+	if (!m_bLayoutDirty && client == m_layoutClientRect) {
+		return;
+	}
+	m_layoutClientRect = client;
+	m_bLayoutDirty = false;
+
 	int nSidePanel = IsSidePanelShown() ? SidePanelWidth() : 0;
 	m_toolbarRect = IsToolbarShown() ? CRect(client.left, client.top - ToolbarHeight(), client.right + nSidePanel, client.top) : CRect(0, 0, 0, 0);
 	m_statusBarRect = IsStatusBarShown() ? CRect(client.left, client.bottom, client.right + nSidePanel, client.bottom + StatusBarHeight()) : CRect(0, 0, 0, 0);
 	m_sidePanelRect = (nSidePanel > 0) ? CRect(client.right, client.top, client.right + nSidePanel, client.bottom) : CRect(0, 0, 0, 0);
 
-	// toolbar items from left to right, items not fitting are hidden
 	HDC hDC = ::GetDC(NULL);
 	HFONT hOldFont = (HFONT)::SelectObject(hDC, m_hFont);
-	// the menu titles are in the first row, the buttons in the second row below
-	int nMenuTop = m_toolbarRect.top + S(2);
-	int nMenuBottom = m_toolbarRect.top + S(MENUBAR_HEIGHT) - S(2);
-	int nTop = m_toolbarRect.top + S(MENUBAR_HEIGHT) + S(ITEM_MARGIN);
-	int nBottom = m_toolbarRect.bottom - S(ITEM_MARGIN);
 	int nLast = (int)m_items.size() - 1; // the overflow button
-	// first without the overflow button, if not all items fit the overflow button gets the space at the right
-	for (int nPass = 0; nPass < 2; nPass++) {
-		int nRight = m_toolbarRect.right - S(4) - (nPass == 1 ? S(BUTTON_WIDTH) : 0);
-		bool bAllFit = true;
-		int nMenuX = m_toolbarRect.left + S(6);
-		int nX = m_toolbarRect.left + S(6);
-		bool bRowStart = true;
-		for (int i = 0; i < nLast; i++) {
-			CToolbarItem& item = m_items[i];
-			if (item.Type == IT_Menu) {
-				SIZE textSize;
-				::GetTextExtentPoint32(hDC, item.Text, item.Text.GetLength(), &textSize);
-				int nMenuWidth = (int)textSize.cx + 2 * S(MENU_TITLE_PADDING);
-				item.Rect = (m_toolbarRect.IsRectEmpty() || nMenuX + nMenuWidth > m_toolbarRect.right - S(4)) ? CRect(0, 0, 0, 0) :
-					CRect(nMenuX, nMenuTop, nMenuX + nMenuWidth, nMenuBottom);
-				nMenuX += nMenuWidth;
-				continue;
-			}
-			if (item.Type == IT_Separator && bRowStart) {
-				item.Rect = CRect(0, 0, 0, 0); // no separator at the start of the button row
-				continue;
-			}
-			bRowStart = false;
-			int nWidth;
-			if (item.Type == IT_Separator) {
-				nWidth = S(SEPARATOR_WIDTH);
-			} else if (item.Type == IT_Menu || item.Glyph == 0 || !m_bHasIconFont) {
-				SIZE textSize;
-				::GetTextExtentPoint32(hDC, item.Text, item.Text.GetLength(), &textSize);
-				nWidth = max(S(BUTTON_WIDTH), (int)textSize.cx + 2 * S(MENU_TITLE_PADDING));
-			} else {
-				nWidth = S(BUTTON_WIDTH);
-			}
-			if (m_toolbarRect.IsRectEmpty() || nX + nWidth > nRight) {
-				item.Rect = CRect(0, 0, 0, 0);
-				bAllFit &= item.Type == IT_Separator;
-			} else {
-				item.Rect = CRect(nX, nTop, nX + nWidth, nBottom);
-			}
-			nX += nWidth;
+
+	if (IsCompactToolbar()) {
+		int nTop = m_toolbarRect.top + S(ITEM_MARGIN);
+		int nBottom = m_toolbarRect.bottom - S(ITEM_MARGIN);
+		int nGap = S(2);
+
+		// Reset all rects first
+		for (CToolbarItem& item : m_items) {
+			item.Rect = CRect(0, 0, 0, 0);
 		}
-		m_items[nLast].Rect = CRect(0, 0, 0, 0);
-		if (bAllFit || m_toolbarRect.IsRectEmpty()) {
-			break;
+		if (!m_toolbarRect.IsRectEmpty()) {
+			auto IsRightItem = [](int nCmd) {
+				return nCmd == IDM_COMMAND_PALETTE || nCmd == IDM_TOGGLE_SIDEPANEL || nCmd == IDM_FULL_SCREEN_MODE;
+			};
+
+			// Anchor right utility cluster: [Search/Commands Pill] [Side Panel] [Fullscreen]
+			int nRightEdge = m_toolbarRect.right - S(8);
+			int nBarW = m_toolbarRect.Width();
+			int nSearchW = (nBarW >= S(960)) ? S(212) : (nBarW >= S(740)) ? S(128) : S(BUTTON_WIDTH);
+			int rightCmds[3] = { IDM_FULL_SCREEN_MODE, IDM_TOGGLE_SIDEPANEL, IDM_COMMAND_PALETTE };
+			for (int rc = 0; rc < 3; rc++) {
+				int nCmd = rightCmds[rc];
+				for (int i = 0; i < nLast; i++) {
+					if (m_items[i].Type == IT_Button && m_items[i].Command == nCmd) {
+						int nW = (nCmd == IDM_COMMAND_PALETTE) ? nSearchW : S(BUTTON_WIDTH);
+						if (nRightEdge - nW > m_toolbarRect.left + S(60)) {
+							m_items[i].Rect = CRect(nRightEdge - nW, nTop, nRightEdge, nBottom);
+							nRightEdge -= nW + nGap;
+						}
+						break;
+					}
+				}
+			}
+
+			int nLeftAreaRight = nRightEdge - S(6);
+			for (int nPass = 0; nPass < 2; nPass++) {
+				int nRight = nLeftAreaRight - (nPass == 1 ? S(BUTTON_WIDTH) : 0);
+				bool bAllFit = true;
+				int nX = m_toolbarRect.left + S(8);
+				bool bRowStart = true;
+				int nLastPlacedSep = -1;
+				for (int i = 0; i < nLast; i++) {
+					CToolbarItem& item = m_items[i];
+					if (item.Type == IT_Menu || IsRightItem(item.Command)) {
+						continue;
+					}
+					if (item.Type == IT_Separator && bRowStart) {
+						item.Rect = CRect(0, 0, 0, 0);
+						continue;
+					}
+					bRowStart = false;
+					int nWidth;
+					if (item.Type == IT_Separator) {
+						nWidth = S(SEPARATOR_WIDTH);
+					} else if (item.Glyph == 0 || !m_bHasIconFont) {
+						SIZE textSize;
+						::GetTextExtentPoint32(hDC, item.Text, item.Text.GetLength(), &textSize);
+						nWidth = max(S(BUTTON_WIDTH), (int)textSize.cx + 2 * S(MENU_TITLE_PADDING));
+					} else {
+						nWidth = S(BUTTON_WIDTH);
+					}
+					if (nX + nWidth > nRight) {
+						item.Rect = CRect(0, 0, 0, 0);
+						bAllFit &= (item.Type == IT_Separator);
+					} else {
+						item.Rect = CRect(nX, nTop, nX + nWidth, nBottom);
+						nLastPlacedSep = (item.Type == IT_Separator) ? i : -1;
+					}
+					nX += nWidth + (item.Type == IT_Separator ? 0 : S(1));
+				}
+				// Hide dangling separator right before the overflow/right edge
+				if (nLastPlacedSep >= 0) {
+					m_items[nLastPlacedSep].Rect = CRect(0, 0, 0, 0);
+				}
+				m_items[nLast].Rect = CRect(0, 0, 0, 0);
+				if (bAllFit) {
+					break;
+				}
+				if (nPass == 1 && nRight >= m_toolbarRect.left + S(8)) {
+					m_items[nLast].Rect = CRect(nRight, nTop, nRight + S(BUTTON_WIDTH), nBottom);
+				}
+			}
 		}
-		if (nPass == 1) {
-			m_items[nLast].Rect = CRect(nRight, nTop, nRight + S(BUTTON_WIDTH), nBottom);
+	} else {
+		// Classic 2-row mode: menu titles in row 1, toolbar buttons in row 2
+		int nMenuTop = m_toolbarRect.top + S(2);
+		int nMenuBottom = m_toolbarRect.top + S(MENUBAR_HEIGHT) - S(2);
+		int nTop = m_toolbarRect.top + S(MENUBAR_HEIGHT) + S(ITEM_MARGIN);
+		int nBottom = m_toolbarRect.bottom - S(ITEM_MARGIN);
+		for (int nPass = 0; nPass < 2; nPass++) {
+			int nRight = m_toolbarRect.right - S(4) - (nPass == 1 ? S(BUTTON_WIDTH) : 0);
+			bool bAllFit = true;
+			int nMenuX = m_toolbarRect.left + S(6);
+			int nX = m_toolbarRect.left + S(6);
+			bool bRowStart = true;
+			for (int i = 0; i < nLast; i++) {
+				CToolbarItem& item = m_items[i];
+				if (item.Command == MENU_BUTTON_COMMAND) {
+					item.Rect = CRect(0, 0, 0, 0);
+					continue;
+				}
+				if (item.Type == IT_Menu) {
+					SIZE textSize;
+					::GetTextExtentPoint32(hDC, item.Text, item.Text.GetLength(), &textSize);
+					int nMenuWidth = (int)textSize.cx + 2 * S(MENU_TITLE_PADDING);
+					item.Rect = (m_toolbarRect.IsRectEmpty() || nMenuX + nMenuWidth > m_toolbarRect.right - S(4)) ? CRect(0, 0, 0, 0) :
+						CRect(nMenuX, nMenuTop, nMenuX + nMenuWidth, nMenuBottom);
+					nMenuX += nMenuWidth;
+					continue;
+				}
+				if (item.Type == IT_Separator && bRowStart) {
+					item.Rect = CRect(0, 0, 0, 0); // no separator at the start of the button row
+					continue;
+				}
+				bRowStart = false;
+				int nWidth;
+				if (item.Type == IT_Separator) {
+					nWidth = S(SEPARATOR_WIDTH);
+				} else if (item.Glyph == 0 || !m_bHasIconFont) {
+					SIZE textSize;
+					::GetTextExtentPoint32(hDC, item.Text, item.Text.GetLength(), &textSize);
+					nWidth = max(S(BUTTON_WIDTH), (int)textSize.cx + 2 * S(MENU_TITLE_PADDING));
+				} else {
+					nWidth = S(BUTTON_WIDTH);
+				}
+				if (m_toolbarRect.IsRectEmpty() || nX + nWidth > nRight) {
+					item.Rect = CRect(0, 0, 0, 0);
+					bAllFit &= item.Type == IT_Separator;
+				} else {
+					item.Rect = CRect(nX, nTop, nX + nWidth, nBottom);
+				}
+				nX += nWidth;
+			}
+			m_items[nLast].Rect = CRect(0, 0, 0, 0);
+			if (bAllFit || m_toolbarRect.IsRectEmpty()) {
+				break;
+			}
+			if (nPass == 1) {
+				m_items[nLast].Rect = CRect(nRight, nTop, nRight + S(BUTTON_WIDTH), nBottom);
+			}
 		}
 	}
 	::SelectObject(hDC, hOldFont);
@@ -982,9 +1357,9 @@ int CWindowChrome::FindSideHit(CPoint ptWindow) {
 	return -1;
 }
 
-int CWindowChrome::FindAnimButton(CPoint ptWindow) {
-	for (int i = 0; i < (int)m_animButtons.size(); i++) {
-		if (m_animButtons[i].Rect.PtInRect(ptWindow)) {
+int CWindowChrome::FindStatusButton(CPoint ptWindow) {
+	for (int i = 0; i < (int)m_statusButtons.size(); i++) {
+		if (m_statusButtons[i].Rect.PtInRect(ptWindow)) {
 			return i;
 		}
 	}
@@ -1033,6 +1408,8 @@ bool CWindowChrome::IsItemChecked(const CToolbarItem& item) {
 		case IDM_TOGGLE_EDITPANEL: return IsEditTabShown();
 		case IDM_TOGGLE_DRAWPANEL: return IsDrawTabShown();
 		case IDM_COMPARE_BEFORE_AFTER: return m_pMainDlg->IsCompareMode();
+		case IDM_START_SCREEN: return m_pMainDlg->IsStartScreenActive();
+		case IDM_FOLDER_GRID: return m_pMainDlg->IsFolderGridActive();
 	}
 	return false;
 }
@@ -1060,6 +1437,12 @@ void CWindowChrome::ExecuteItem(int nIndex) {
 			nCommand = m_pMainDlg->TrackPopupMenu(CPoint(m_windowRect.left + item.Rect.left, m_windowRect.top + item.Rect.bottom), hMenu);
 			::DestroyMenu(hMenu);
 		}
+		m_nPressedItem = m_nHoverItem = -1;
+		Paint();
+	} else if (item.Command == MENU_BUTTON_COMMAND) {
+		m_nPressedItem = nIndex;
+		Paint();
+		nCommand = TrackCombinedMainMenu(item.Rect);
 		m_nPressedItem = m_nHoverItem = -1;
 		Paint();
 	} else if (item.Command == IDM_CONVERT_MENU) {
@@ -1094,6 +1477,16 @@ void CWindowChrome::ExecuteSideHit(const CSideHit& hit, CPoint ptWindow, bool bD
 				::ShellExecute(m_pMainDlg->GetHWND(), _T("open"), m_sLocationURL, NULL, NULL, SW_SHOWNORMAL);
 			}
 			break;
+		case SH_SliderReset:
+			if (m_pMainDlg->GetCurrentImage() != NULL && hit.Value >= 0 && hit.Value < (int)m_sliders.size() &&
+				IsSliderGroupEnabled(m_sliders[hit.Value].Group)) {
+				m_pMainDlg->PushUndo(false);
+				const CSideSlider& slider = m_sliders[hit.Value];
+				m_pMainDlg->GetImageProcessingParams()->*slider.Value = GetSliderDefault(slider);
+				m_pMainDlg->OnImageProcessingChanged();
+				Paint();
+			}
+			break;
 		case SH_Slider:
 			if (m_pMainDlg->GetCurrentImage() == NULL || !IsSliderGroupEnabled(m_sliders[hit.Value].Group)) {
 				break;
@@ -1106,6 +1499,7 @@ void CWindowChrome::ExecuteSideHit(const CSideHit& hit, CPoint ptWindow, bool bD
 				m_pMainDlg->OnImageProcessingChanged();
 				Paint();
 			} else {
+				m_eDragMode = DRAG_SLIDER;
 				m_nDragSlider = hit.Value;
 				m_pMainDlg->BeginEdit();
 				::SetCapture(m_pMainDlg->GetHWND());
@@ -1191,7 +1585,7 @@ void CWindowChrome::SetSliderFromPosition(int nSlider, int nXWindow) {
 	for (const CSideHit& hit : m_sideHits) {
 		if (hit.Type == SH_Slider && hit.Value == nSlider) {
 			// the hit rectangle has the knob radius as margin on both sides
-			int nMargin = S(7);
+			int nMargin = S(8);
 			double dPosition = (double)(nXWindow - hit.Rect.left - nMargin) / max(1, hit.Rect.Width() - 2 * nMargin);
 			dPosition = max(0.0, min(1.0, dPosition));
 			const CSideSlider& slider = m_sliders[nSlider];
@@ -1214,27 +1608,86 @@ void CWindowChrome::PaintItem(CDC& dc, const CToolbarItem& item, int nIndex) {
 	}
 	if (item.Type == IT_Separator) {
 		int nX = (item.Rect.left + item.Rect.right) / 2;
-		dc.FillSolidRect(nX, item.Rect.top + S(5), max(1, S(1)), item.Rect.Height() - S(10), m_colors.Border);
+		dc.FillSolidRect(nX, item.Rect.top + S(6), max(1, S(1)), item.Rect.Height() - S(12), m_colors.Border);
 		return;
 	}
 
 	bool bEnabled = IsItemEnabled(item);
 	bool bChecked = IsItemChecked(item);
-	COLORREF background = m_colors.Background;
-	COLORREF border = CLR_INVALID;
-	if (bEnabled && nIndex == m_nPressedItem) {
-		background = m_colors.Pressed;
-	} else if (bEnabled && nIndex == m_nHoverItem) {
-		background = m_colors.Hover;
-	} else if (bChecked) {
-		background = m_colors.Checked;
-		border = m_colors.Accent;
-	}
-	if (background != m_colors.Background) {
-		FillRoundRect(dc, item.Rect, background, S(6), border);
+	bool bHover = bEnabled && (nIndex == m_nHoverItem);
+	bool bPressed = bEnabled && (nIndex == m_nPressedItem);
+
+	// Wide command palette search pill in compact toolbar mode
+	if (item.Command == IDM_COMMAND_PALETTE && item.Rect.Width() >= S(90)) {
+		COLORREF bg = bPressed ? m_colors.Pressed : bHover ? m_colors.Hover : m_colors.PanelBackground;
+		COLORREF bd = (bHover || bPressed) ? m_colors.BorderStrong : m_colors.Border;
+		{
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			UIGraphics::FillRoundRect(g, item.Rect, bg, item.Rect.Height() * 0.5f, bd, (float)max(1, S(1)));
+		}
+
+		int nPadX = S(10);
+		int nIconW = S(16);
+		if (m_bHasIconFont && m_hSmallIconFont != NULL) {
+			HFONT hOld = dc.SelectFont(m_hSmallIconFont);
+			dc.SetTextColor(bHover ? m_colors.Text : m_colors.DimText);
+			CRect iconRc(item.Rect.left + nPadX, item.Rect.top, item.Rect.left + nPadX + nIconW, item.Rect.bottom);
+			wchar_t glyph[2] = { item.Glyph, 0 };
+			dc.DrawText(glyph, 1, &iconRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			dc.SelectFont(hOld);
+		}
+		int nTextLeft = item.Rect.left + nPadX + (m_bHasIconFont ? nIconW + S(4) : 0);
+		int nTextRight = item.Rect.right - nPadX;
+		if (item.Rect.Width() >= S(188)) {
+			CString sHint = _T("Ctrl+Shift+P");
+			HFONT hOldSmall = dc.SelectFont(m_hSmallFont);
+			CRect measure(0, 0, 0, 0);
+			dc.DrawText(sHint, -1, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+			CRect hintRc(nTextRight - measure.Width(), item.Rect.top, nTextRight, item.Rect.bottom);
+			dc.SetTextColor(m_colors.DimText);
+			dc.DrawText(sHint, -1, &hintRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			dc.SelectFont(hOldSmall);
+			nTextRight = hintRc.left - S(6);
+		}
+		HFONT hOldFont = dc.SelectFont(m_hFont);
+		dc.SetTextColor(bHover ? m_colors.Text : m_colors.DimText);
+		CRect labelRc(nTextLeft, item.Rect.top, max(nTextLeft, nTextRight), item.Rect.bottom);
+		dc.DrawText(CNLS::GetString(_T("Commands")), -1, &labelRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+		dc.SelectFont(hOldFont);
+		return;
 	}
 
-	dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.DimText);
+	bool bDestructive = (item.Command == IDM_MOVE_TO_RECYCLE_BIN_CONFIRM);
+	COLORREF background = m_colors.Background;
+	COLORREF border = CLR_INVALID;
+	COLORREF iconColor = bEnabled ? m_colors.Text : m_colors.DimText;
+	if (bDestructive && (bHover || bPressed)) {
+		background = UIGraphics::BlendColor(m_colors.Background, m_colors.Danger, bPressed ? 0.30f : 0.20f);
+		border = m_colors.Danger;
+		iconColor = m_colors.Danger;
+	} else if (bPressed) {
+		background = m_colors.Pressed;
+		border = m_colors.Border;
+	} else if (bHover) {
+		background = m_colors.Hover;
+		border = bChecked ? m_colors.Accent : CLR_INVALID;
+	} else if (bChecked) {
+		background = m_colors.Checked;
+		border = UIGraphics::BlendColor(m_colors.Border, m_colors.Accent, 0.55f);
+		iconColor = m_colors.Accent;
+	}
+	if (background != m_colors.Background) {
+		FillRoundRect(dc, item.Rect, background, S(12), border);
+	}
+	if (bChecked && item.Type == IT_Button) {
+		int nBarW = min(S(14), max(S(6), item.Rect.Width() - S(14)));
+		int nBarH = max(2, S(2));
+		int nBarX = item.Rect.CenterPoint().x - nBarW / 2;
+		dc.FillSolidRect(nBarX, item.Rect.bottom - nBarH - S(1), nBarW, nBarH, m_colors.Accent);
+	}
+
+	dc.SetTextColor(iconColor);
 	CRect textRect = item.Rect;
 	if (item.Type == IT_Menu || item.Glyph == 0 || !m_bHasIconFont) {
 		HFONT hOldFont = dc.SelectFont(m_hFont);
@@ -1258,7 +1711,7 @@ void CWindowChrome::PaintItem(CDC& dc, const CToolbarItem& item, int nIndex) {
 		HBITMAP hOldBitmap = glyphDC.SelectBitmap(glyphBitmap);
 		glyphDC.FillSolidRect(0, 0, nW, nH, background);
 		glyphDC.SetBkMode(TRANSPARENT);
-		glyphDC.SetTextColor(bEnabled ? m_colors.Text : m_colors.DimText);
+		glyphDC.SetTextColor(iconColor);
 		HFONT hOldFont = glyphDC.SelectFont(m_hIconFont);
 		CRect glyphRect(0, 0, nW, nH);
 		glyphDC.DrawText(glyph, 1, &glyphRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -1272,7 +1725,9 @@ void CWindowChrome::PaintItem(CDC& dc, const CToolbarItem& item, int nIndex) {
 
 void CWindowChrome::PaintToolbar(CDC& dc) {
 	dc.FillSolidRect(&m_toolbarRect, m_colors.Background);
-	DrawHorizontalLine(dc, m_toolbarRect.left, m_toolbarRect.right, m_toolbarRect.top + S(MENUBAR_HEIGHT) - max(1, S(1)) / 2, m_colors.Hover);
+	if (!IsCompactToolbar()) {
+		DrawHorizontalLine(dc, m_toolbarRect.left, m_toolbarRect.right, m_toolbarRect.top + S(MENUBAR_HEIGHT) - max(1, S(1)) / 2, m_colors.Hover);
+	}
 	DrawHorizontalLine(dc, m_toolbarRect.left, m_toolbarRect.right, m_toolbarRect.bottom - max(1, S(1)), m_colors.Border);
 	for (int i = 0; i < (int)m_items.size(); i++) {
 		PaintItem(dc, m_items[i], i);
@@ -1315,11 +1770,6 @@ CString CWindowChrome::GetStatusText() {
 			sText += GAP + FormatFileSize(m_nCachedFileSize);
 		}
 	}
-	double dZoom = m_pMainDlg->GetZoom();
-	if (dZoom > 0.0) {
-		sPart.Format(_T("%d %%"), (int)(dZoom * 100 + 0.5));
-		sText += GAP + sPart;
-	}
 	LPCTSTR sFormat = GetImageFormatName(pImage->GetImageFormat());
 	if (sFormat[0] != 0) {
 		sText += GAP;
@@ -1339,8 +1789,8 @@ void CWindowChrome::PaintFilmstrip(CDC& dc, const CRect& rect) {
 	}
 	std::list<CFileDesc>& files = pFileList->GetFileList();
 	int nCurrent = pFileList->CurrentIndex();
-	int nCell = rect.Height() - S(8);
-	int nGap = S(4);
+	int nCell = rect.Height() - S(10);
+	int nGap = S(6);
 	int nCount = (int)files.size();
 	int nButton = S(32);
 	int nVisible = max(1, (rect.Width() - nGap) / (nCell + nGap));
@@ -1369,20 +1819,19 @@ void CWindowChrome::PaintFilmstrip(CDC& dc, const CRect& rect) {
 	int nAreaWidth = min(nCount, nVisible) * nStep - nGap;
 	int nAreaLeft = rect.left + (rect.Width() - nAreaWidth) / 2;
 	int nX = nAreaLeft - nShift;
-	int nSavedDC = dc.SaveDC();
-	dc.IntersectClipRect(nAreaLeft - S(3), rect.top + 1, nAreaLeft + nAreaWidth + S(3), rect.bottom);
+	// Paint left/right scroll arrow buttons outside the clipped thumbnail area
 	if (nVisible < nCount) {
 		int nButtonY = rect.top + (rect.Height() - nButton) / 2;
 		HFONT hOldFont = dc.SelectFont(m_bHasIconFont ? m_hSmallIconFont : m_hFont);
 		dc.SetBkMode(TRANSPARENT);
 		for (int nSide = 0; nSide < 2; nSide++) {
 			bool bEnabled = nSide == 0 ? nTarget > 0 : nTarget < nCount - nVisible;
-			CRect buttonRect = nSide == 0 ? CRect(rect.left + S(2), nButtonY, rect.left + S(2) + nButton, nButtonY + nButton)
-				: CRect(rect.right - S(2) - nButton, nButtonY, rect.right - S(2), nButtonY + nButton);
+			CRect buttonRect = nSide == 0 ? CRect(rect.left + S(3), nButtonY, rect.left + S(3) + nButton, nButtonY + nButton)
+				: CRect(rect.right - S(3) - nButton, nButtonY, rect.right - S(3), nButtonY + nButton);
 			(nSide == 0 ? m_filmstripPrevRect : m_filmstripNextRect) = bEnabled ? buttonRect : CRect(0, 0, 0, 0);
 			bool bBtnHover = bEnabled && m_nHoverFilmstrip == (nSide == 0 ? -2 : -3);
 			if (bBtnHover) {
-				FillRoundRect(dc, buttonRect, m_colors.Hover, S(6));
+				FillRoundRect(dc, buttonRect, m_colors.Hover, S(12));
 			}
 			dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.Border);
 			LPCTSTR sGlyph = m_bHasIconFont ? (nSide == 0 ? _T("\xE76B") : _T("\xE76C")) : (nSide == 0 ? _T("<") : _T(">"));
@@ -1390,42 +1839,81 @@ void CWindowChrome::PaintFilmstrip(CDC& dc, const CRect& rect) {
 		}
 		dc.SelectFont(hOldFont);
 	}
+
+	struct CStripCell {
+		CRect Rect;
+		HBITMAP Thumbnail;
+		bool Active;
+		bool Hover;
+	};
+	std::vector<CStripCell> cells;
 	std::vector<CString> missing;
 	int nIndex = 0;
 	for (const CFileDesc& file : files) {
 		if (nIndex > nLast) break;
 		if (nIndex >= nFirst) {
-			CRect cellRect(nX, rect.top + S(4), nX + nCell, rect.top + S(4) + nCell);
+			CRect cellRect(nX, rect.top + S(5), nX + nCell, rect.top + S(5) + nCell);
 			m_filmstripCells.push_back(std::make_pair(cellRect, file.GetName()));
 			bool bLoaded;
 			HBITMAP hThumbnail = m_pThumbnails->Get(file.GetName(), bLoaded);
 			if (!bLoaded) missing.push_back(file.GetName());
-			dc.FillSolidRect(&cellRect, m_colors.Background);
-			if (hThumbnail != NULL) {
-				BITMAP bitmapInfo;
-				::GetObject(hThumbnail, sizeof(bitmapInfo), &bitmapInfo);
-				double dScale = min((double)nCell / max(1, bitmapInfo.bmWidth), (double)nCell / max(1, abs(bitmapInfo.bmHeight)));
-				int nW = (int)(bitmapInfo.bmWidth * dScale), nH = (int)(abs(bitmapInfo.bmHeight) * dScale);
-				CDC memDC;
-				memDC.CreateCompatibleDC(dc);
-				HBITMAP hOld = memDC.SelectBitmap(hThumbnail);
-				dc.SetStretchBltMode(HALFTONE);
-				dc.StretchBlt(cellRect.left + (nCell - nW) / 2, cellRect.top + (nCell - nH) / 2, nW, nH, memDC, 0, 0, bitmapInfo.bmWidth, abs(bitmapInfo.bmHeight), SRCCOPY);
-				memDC.SelectBitmap(hOld);
-			}
-			if (nIndex == nCurrent || m_nHoverFilmstrip == (int)m_filmstripCells.size() - 1) {
-				// frame around the current (or hovered) image
-				int nFrame = (nIndex == nCurrent) ? max(2, S(2)) : max(1, S(1));
-				COLORREF frameColor = (nIndex == nCurrent) ? m_colors.Accent : m_colors.DimText;
-				dc.FillSolidRect(cellRect.left - nFrame, cellRect.top - nFrame, cellRect.Width() + 2 * nFrame, nFrame, frameColor);
-				dc.FillSolidRect(cellRect.left - nFrame, cellRect.bottom, cellRect.Width() + 2 * nFrame, nFrame, frameColor);
-				dc.FillSolidRect(cellRect.left - nFrame, cellRect.top, nFrame, cellRect.Height(), frameColor);
-				dc.FillSolidRect(cellRect.right, cellRect.top, nFrame, cellRect.Height(), frameColor);
-			}
+			bool bActive = (nIndex == nCurrent);
+			bool bHover = (m_nHoverFilmstrip == (int)m_filmstripCells.size() - 1);
+			cells.push_back({ cellRect, hThumbnail, bActive, bHover });
 			nX += nCell + nGap;
 		}
 		nIndex++;
 	}
+
+	int nSavedDC = dc.SaveDC();
+	dc.IntersectClipRect(nAreaLeft - S(4), rect.top + 1, nAreaLeft + nAreaWidth + S(4), rect.bottom);
+
+	// Pass 1 (GDI+): rounded card backgrounds (destroyed before GDI StretchBlt!)
+	{
+		Gdiplus::Graphics g(dc.m_hDC);
+		g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		for (const CStripCell& cell : cells) {
+			UIGraphics::FillRoundRect(g, cell.Rect, m_colors.Background, (float)S(5), m_colors.Border, 1.0f);
+		}
+	}
+
+	// Pass 2 (pure GDI): blit thumbnails cleanly without a live Gdiplus::Graphics holding the HDC
+	int nInner = max(4, nCell - S(4));
+	dc.SetStretchBltMode(HALFTONE);
+	::SetBrushOrgEx(dc.m_hDC, 0, 0, NULL);
+	for (const CStripCell& cell : cells) {
+		if (cell.Thumbnail != NULL) {
+			BITMAP bitmapInfo;
+			if (::GetObject(cell.Thumbnail, sizeof(bitmapInfo), &bitmapInfo) > 0 && bitmapInfo.bmWidth > 0 && bitmapInfo.bmHeight != 0) {
+				int nSrcH = abs(bitmapInfo.bmHeight);
+				double dScale = min((double)nInner / bitmapInfo.bmWidth, (double)nInner / nSrcH);
+				int nW = max(1, (int)(bitmapInfo.bmWidth * dScale));
+				int nH = max(1, (int)(nSrcH * dScale));
+				CDC memDC;
+				memDC.CreateCompatibleDC(dc);
+				HBITMAP hOld = memDC.SelectBitmap(cell.Thumbnail);
+				dc.StretchBlt(cell.Rect.left + (nCell - nW) / 2, cell.Rect.top + (nCell - nH) / 2, nW, nH,
+					memDC, 0, 0, bitmapInfo.bmWidth, nSrcH, SRCCOPY);
+				memDC.SelectBitmap(hOld);
+			}
+		}
+	}
+
+	// Pass 3 (GDI+): crisp active / hover rounded borders on top (destroyed before RestoreDC!)
+	{
+		Gdiplus::Graphics g(dc.m_hDC);
+		g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		for (const CStripCell& cell : cells) {
+			if (cell.Active || cell.Hover) {
+				CRect frameRc = cell.Rect;
+				frameRc.InflateRect(cell.Active ? max(1, S(1)) : 0, cell.Active ? max(1, S(1)) : 0);
+				UIGraphics::FillRoundRect(g, frameRc, CLR_INVALID, (float)S(6),
+					cell.Active ? m_colors.Accent : m_colors.BorderStrong,
+					cell.Active ? (float)max(2, S(2)) : (float)max(1, S(1)));
+			}
+		}
+	}
+
 	dc.RestoreDC(nSavedDC);
 	if (!missing.empty()) {
 		// the current image first, then the others
@@ -1437,11 +1925,11 @@ bool CWindowChrome::FilmstripAnimationStep() {
 	double dDiff = m_nFilmstripTarget - m_dFilmstripPos;
 	if (fabs(dDiff) < 0.01) {
 		m_dFilmstripPos = m_nFilmstripTarget;
-		Paint();
+		PaintParts(PART_STATUS);
 		return false;
 	}
 	m_dFilmstripPos += dDiff * 0.25;
-	Paint();
+	PaintParts(PART_STATUS);
 	return true;
 }
 
@@ -1463,10 +1951,66 @@ void CWindowChrome::PaintStatusBar(CDC& dc) {
 	HFONT hOldFont = dc.SelectFont(m_hFont);
 	int nPadding = S(10);
 	CRect textRect(barRect.left + nPadding, barRect.top, barRect.right - nPadding, barRect.bottom);
-	m_animButtons.clear();
+	m_statusButtons.clear();
 
-	// Animated image playback controls (GIF, APNG, WebP) on the right side of the status bar
+	int nBtnH = max(S(20), barRect.Height() - S(6));
+	int nBtnTop = barRect.top + (barRect.Height() - nBtnH) / 2;
+	int nRightX = textRect.right;
+	int nGap = S(4);
+
+	// 1. Quick view toggle buttons on the far right (Side Panel, Folder Grid, Thumbnail Strip)
+	struct CQuickToggle { int Cmd; wchar_t Glyph; LPCTSTR Fallback; LPCTSTR Tooltip; bool Checked; };
+	CQuickToggle toggles[] = {
+		{ IDM_TOGGLE_SIDEPANEL, 0xE946, _T("i"), _T("Information panel"), m_bShowSidePanel && !m_bSideCollapsed },
+		{ IDM_FOLDER_GRID, 0xF0E2, _T("G"), _T("Thumbnails of the folder"), m_pMainDlg->IsFolderGridActive() },
+		{ IDM_TOGGLE_FILMSTRIP, 0xE8B9, _T("S"), _T("Thumbnail strip"), m_bShowFilmstrip },
+	};
+	int nIconBtnW = S(24);
+	for (int i = 0; i < 3; i++) {
+		if (nRightX - nIconBtnW <= textRect.left + S(120)) break;
+		CRect btnRect(nRightX - nIconBtnW, nBtnTop, nRightX, nBtnTop + nBtnH);
+		int nIdx = (int)m_statusButtons.size();
+		bool bHover = (m_nHoverStatus == nIdx);
+		if (bHover || toggles[i].Checked) {
+			COLORREF bg = bHover ? m_colors.Hover : m_colors.Checked;
+			COLORREF bd = toggles[i].Checked ? UIGraphics::BlendColor(m_colors.Border, m_colors.Accent, 0.55f) : CLR_INVALID;
+			FillRoundRect(dc, btnRect, bg, S(8), bd);
+		}
+		HFONT hPrev = dc.SelectFont(m_bHasIconFont ? m_hSmallIconFont : m_hSmallFont);
+		dc.SetTextColor(toggles[i].Checked ? m_colors.Accent : bHover ? m_colors.Text : m_colors.DimText);
+		wchar_t glyph[2] = { toggles[i].Glyph, 0 };
+		dc.DrawText(m_bHasIconFont ? glyph : toggles[i].Fallback, -1, &btnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		dc.SelectFont(hPrev);
+		m_statusButtons.push_back({ btnRect, toggles[i].Cmd, toggles[i].Tooltip, toggles[i].Checked, false });
+		nRightX = btnRect.left - S(2);
+	}
+
+	// 2. Interactive Zoom Pill (e.g. "100 % ▾") when an image is loaded
 	CJPEGImage* pImg = m_pMainDlg->GetCurrentImage();
+	double dZoom = m_pMainDlg->GetZoom();
+	if (pImg != NULL && dZoom > 0.0 && nRightX - S(72) > textRect.left + S(120)) {
+		nRightX -= S(4);
+		dc.FillSolidRect(nRightX, nBtnTop + S(3), max(1, S(1)), nBtnH - S(6), m_colors.Border);
+		nRightX -= S(6);
+
+		CString sZoom;
+		sZoom.Format(_T("%d %%  \x25BE"), (int)(dZoom * 100.0 + 0.5));
+		HFONT hPrev = dc.SelectFont(m_hSmallFont);
+		CRect measure(0, 0, 0, 0);
+		dc.DrawText(sZoom, -1, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+		int nPillW = max(S(58), measure.Width() + S(16));
+		CRect zoomRect(nRightX - nPillW, nBtnTop, nRightX, nBtnTop + nBtnH);
+		int nIdx = (int)m_statusButtons.size();
+		bool bHover = (m_nHoverStatus == nIdx);
+		FillRoundRect(dc, zoomRect, bHover ? m_colors.Hover : m_colors.ButtonBackground, nBtnH, bHover ? m_colors.BorderStrong : m_colors.Border);
+		dc.SetTextColor(bHover ? m_colors.Text : m_colors.Text);
+		dc.DrawText(sZoom, -1, &zoomRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		dc.SelectFont(hPrev);
+		m_statusButtons.push_back({ zoomRect, STATUS_ZOOM_COMMAND, _T("Zoom level"), false, true });
+		nRightX = zoomRect.left - S(8);
+	}
+
+	// 3. Animated image playback controls (GIF, APNG, WebP)
 	if (pImg != NULL && pImg->IsAnimation() && pImg->NumberOfFrames() > 1) {
 		CString sSpeed;
 		double dSpeed = m_pMainDlg->GetAnimationSpeed();
@@ -1485,18 +2029,15 @@ void CWindowChrome::PaintStatusBar(CDC& dc) {
 			{ IDM_ANIM_SPEED, sSpeed, S(38), _T("Playback speed") },
 			{ IDM_ANIM_SAVE_FRAME, CNLS::GetString(_T("Save frame")), S(78), _T("Save current frame as PNG...") },
 		};
-		int nGap = S(4);
-		int nBtnH = max(S(18), barRect.Height() - S(6));
-		int nBtnTop = barRect.top + (barRect.Height() - nBtnH) / 2;
-		int nRightX = textRect.right;
 		for (int i = (int)(sizeof(btns) / sizeof(btns[0])) - 1; i >= 0; i--) {
+			if (nRightX - btns[i].Width <= textRect.left + S(80)) break;
 			CRect btnRect(nRightX - btns[i].Width, nBtnTop, nRightX, nBtnTop + nBtnH);
-			int nIdx = (int)m_animButtons.size();
-			bool bHover = (m_nHoverAnim == nIdx);
-			FillRoundRect(dc, btnRect, bHover ? m_colors.Pressed : m_colors.ButtonBackground, S(5), bHover ? m_colors.Accent : m_colors.Border);
+			int nIdx = (int)m_statusButtons.size();
+			bool bHover = (m_nHoverStatus == nIdx);
+			FillRoundRect(dc, btnRect, bHover ? m_colors.Hover : m_colors.ButtonBackground, S(10), bHover ? m_colors.Accent : m_colors.Border);
 			dc.SetTextColor(m_colors.Text);
 			dc.DrawText(btns[i].Label, -1, &btnRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-			m_animButtons.push_back({ btnRect, btns[i].Cmd, btns[i].Tooltip });
+			m_statusButtons.push_back({ btnRect, btns[i].Cmd, btns[i].Tooltip, false, false });
 			nRightX = btnRect.left - nGap;
 		}
 		CRect frameMeasure(0, 0, 0, 0);
@@ -1504,15 +2045,16 @@ void CWindowChrome::PaintStatusBar(CDC& dc) {
 		CRect frameRect(nRightX - frameMeasure.Width() - S(4), textRect.top, nRightX - S(4), textRect.bottom);
 		dc.SetTextColor(m_colors.DimText);
 		dc.DrawText(sFrame, -1, &frameRect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-		textRect.right = frameRect.left - nPadding;
+		nRightX = frameRect.left - nPadding;
 	}
+	textRect.right = max(textRect.left, nRightX - S(4));
 
 	// the right part shows the temporary message or the tooltip of the hovered toolbar button
 	CString sRight = m_sMessage;
 	if (sRight.IsEmpty() && m_nHoverItem >= 0 && m_items[m_nHoverItem].Tooltip != NULL) {
 		sRight = CNLS::GetString(m_items[m_nHoverItem].Tooltip);
 	}
-	if (!sRight.IsEmpty()) {
+	if (!sRight.IsEmpty() && textRect.Width() > S(120)) {
 		CRect measureRect(0, 0, 0, 0);
 		dc.DrawText(sRight, -1, &measureRect, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
 		int nRightWidth = min(measureRect.Width(), textRect.Width() / 2);
@@ -1533,29 +2075,26 @@ void CWindowChrome::PaintStatusBar(CDC& dc) {
 
 void CWindowChrome::PaintSideButton(CDC& dc, const CRect& rect, LPCTSTR sText, bool bChecked, bool bHover, bool bEnabled) {
 	COLORREF background = bChecked ? m_colors.Checked : (bHover && bEnabled) ? m_colors.Hover : m_colors.ButtonBackground;
-	COLORREF border = bChecked ? m_colors.Accent : (bHover && bEnabled) ? m_colors.DimText : m_colors.Border;
-	FillRoundRect(dc, rect, background, S(6), bEnabled ? border : CLR_INVALID);
-	dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.DimText);
+	COLORREF border = bChecked ? m_colors.Accent : (bHover && bEnabled) ? m_colors.BorderStrong : m_colors.Border;
+	FillRoundRect(dc, rect, background, S(12), bEnabled ? border : CLR_INVALID);
+	dc.SetTextColor(!bEnabled ? m_colors.DimText : bChecked ? m_colors.Accent : m_colors.Text);
 	CRect textRect = rect;
-	textRect.DeflateRect(S(4), 0);
+	textRect.DeflateRect(S(5), 0);
 	dc.DrawText(sText, -1, &textRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 void CWindowChrome::PaintCheckBox(CDC& dc, const CRect& rect, bool bChecked) {
-	FillRoundRect(dc, rect, bChecked ? m_colors.Accent : m_colors.Hover, S(4));
-	if (bChecked && m_hSmallIconFont != NULL) {
-		HFONT hOldFont = dc.SelectFont(m_hSmallIconFont);
-		dc.SetTextColor(RGB(255, 255, 255));
-		wchar_t check[2] = { 0xE73E, 0 }; // check mark glyph
-		CRect checkRect = rect;
-		dc.DrawText(check, 1, &checkRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-		dc.SelectFont(hOldFont);
-	}
+	Gdiplus::Graphics g(dc.m_hDC);
+	g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+	float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+	UIGraphics::DrawToggleSwitch(g, rect, bChecked, false, true, scale,
+		m_colors.Accent, m_colors.AccentText, m_colors.ButtonBackground, m_colors.BorderStrong, m_colors.DimText);
 }
 
 void CWindowChrome::PaintCollapsedSidePanel(CDC& dc) {
 	const CRect& rect = m_sidePanelRect;
 	m_sideHits.clear();
+	m_sideScrollTrackRect = m_sideScrollThumbRect = CRect(0, 0, 0, 0);
 	m_hitOrigin = rect.TopLeft();
 	dc.FillSolidRect(&rect, m_colors.PanelBackground);
 	dc.FillSolidRect(rect.left, rect.top, max(1, S(1)), rect.Height(), m_colors.Border);
@@ -1590,7 +2129,7 @@ void CWindowChrome::PaintCollapsedSidePanel(CDC& dc) {
 		buttonRect.OffsetRect(rect.TopLeft());
 		bool bHover = m_nHoverSide == (int)m_sideHits.size() - 1;
 		if (bHover) {
-			FillRoundRect(dc, buttonRect, m_colors.Hover, S(6));
+			FillRoundRect(dc, buttonRect, m_colors.Hover, S(12));
 		}
 		dc.SetTextColor(m_colors.Text);
 		HFONT hOldFont = dc.SelectFont(m_bHasIconFont ? m_hIconFont : m_hFont);
@@ -1604,49 +2143,74 @@ void CWindowChrome::PaintCollapsedSidePanel(CDC& dc) {
 void CWindowChrome::PaintSidePanel(CDC& dc) {
 	const CRect& rect = m_sidePanelRect;
 	m_sideHits.clear();
+	m_sideScrollTrackRect = m_sideScrollThumbRect = CRect(0, 0, 0, 0);
 	dc.FillSolidRect(&rect, m_colors.PanelBackground);
-	dc.FillSolidRect(rect.left, rect.top, max(1, S(1)), rect.Height(), m_colors.Border);
+	// Left divider / interactive splitter highlight
+	bool bSplitterActive = m_bHoverSplitter || m_eDragMode == DRAG_SPLITTER;
+	dc.FillSolidRect(rect.left, rect.top, bSplitterActive ? max(2, S(2)) : max(1, S(1)), rect.Height(),
+		bSplitterActive ? m_colors.Accent : m_colors.Border);
 
-	// header with the tabs and the collapse button, it does not scroll
+	// Header with segmented pill tab bar and collapse button (fixed, does not scroll)
 	int nHeader = S(SIDE_HEADER_HEIGHT);
 	m_hitOrigin = rect.TopLeft();
-	HFONT hOldFont = dc.SelectFont(m_hBoldFont);
-	int nX = S(SIDE_PADDING) - S(6);
+	HFONT hOldFont = dc.SelectFont(m_hSmallFont);
+
+	int nCollapseSize = S(28);
+	int nCollapseY = (nHeader - nCollapseSize) / 2;
+	CRect collapseLocal(rect.Width() - nCollapseSize - S(8), nCollapseY, rect.Width() - S(8), nCollapseY + nCollapseSize);
+
+	// Segmented pill track spanning left margin to collapse button
+	int nSegPad = S(10);
+	int nSegH = S(28);
+	int nSegY = (nHeader - nSegH) / 2;
+	CRect segLocal(nSegPad, nSegY, max(nSegPad + S(60), collapseLocal.left - S(8)), nSegY + nSegH);
+	CRect segDraw = segLocal;
+	segDraw.OffsetRect(rect.TopLeft());
+	FillRoundRect(dc, segDraw, m_colors.Background, S(14), m_colors.Border);
+
 	LPCTSTR tabs[3] = { _T("Information"), _T("Edit"), _T("Draw") };
+	int nInnerSegLeft = segLocal.left + S(2);
+	int nInnerSegW = max(3, segLocal.Width() - S(4));
+	int nTabW = nInnerSegW / 3;
 	for (int nTab = 0; nTab < 3; nTab++) {
-		CRect measureRect(0, 0, 0, 0);
-		LPCTSTR sTab = CNLS::GetString(tabs[nTab]);
-		dc.DrawText(sTab, -1, &measureRect, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-		CRect tabRect(nX, S(6), nX + measureRect.Width() + S(16), nHeader - S(6));
-		AddSideHit(SH_Tab, nTab, tabRect, NULL);
+		int nTabL = nInnerSegLeft + nTab * nTabW;
+		int nTabR = (nTab == 2) ? (segLocal.right - S(2)) : (nTabL + nTabW);
+		CRect tabLocal(nTabL, segLocal.top + S(2), nTabR, segLocal.bottom - S(2));
+		AddSideHit(SH_Tab, nTab, tabLocal, NULL);
 		bool bHover = m_nHoverSide == (int)m_sideHits.size() - 1;
-		tabRect.OffsetRect(rect.TopLeft());
-		if (bHover) {
-			FillRoundRect(dc, tabRect, m_colors.Hover, S(6));
+		bool bActive = (nTab == m_eSideTab);
+		CRect tabDraw = tabLocal;
+		tabDraw.OffsetRect(rect.TopLeft());
+		if (bActive) {
+			FillRoundRect(dc, tabDraw, m_colors.ButtonBackground, S(10), m_colors.BorderStrong);
+		} else if (bHover) {
+			FillRoundRect(dc, tabDraw, m_colors.Hover, S(10));
 		}
-		dc.SetTextColor(nTab == m_eSideTab ? m_colors.Text : m_colors.DimText);
-		dc.DrawText(sTab, -1, &tabRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-		if (nTab == m_eSideTab) {
-			dc.FillSolidRect(tabRect.left + S(8), tabRect.bottom - S(2), tabRect.Width() - S(16), S(2), m_colors.Accent);
+		dc.SelectFont(bActive ? m_hSmallFont : m_hFont);
+		dc.SetTextColor(bActive ? m_colors.Text : bHover ? m_colors.Text : m_colors.DimText);
+		dc.DrawText(CNLS::GetString(tabs[nTab]), -1, &tabDraw, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+		if (bActive) {
+			int nIndW = min(S(18), max(S(8), tabDraw.Width() - S(16)));
+			int nIndH = max(2, S(2));
+			dc.FillSolidRect(tabDraw.CenterPoint().x - nIndW / 2, tabDraw.bottom - nIndH, nIndW, nIndH, m_colors.Accent);
 		}
-		nX += tabRect.Width() + S(2);
 	}
-	int nButton = nHeader - S(12);
-	CRect collapseRect(rect.Width() - nButton - S(6), S(6), rect.Width() - S(6), S(6) + nButton);
-	AddSideHit(SH_Collapse, 0, collapseRect, _T("Collapse the side panel"));
+
+	AddSideHit(SH_Collapse, 0, collapseLocal, _T("Collapse the side panel"));
 	bool bCollapseHover = m_nHoverSide == (int)m_sideHits.size() - 1;
+	CRect collapseRect = collapseLocal;
 	collapseRect.OffsetRect(rect.TopLeft());
 	if (bCollapseHover) {
-		FillRoundRect(dc, collapseRect, m_colors.Hover, S(6));
+		FillRoundRect(dc, collapseRect, m_colors.Hover, S(12));
 	}
-	dc.SetTextColor(m_colors.Text);
+	dc.SetTextColor(bCollapseHover ? m_colors.Text : m_colors.DimText);
 	dc.SelectFont(m_bHasIconFont ? m_hSmallIconFont : m_hFont);
 	wchar_t collapseGlyph[2] = { 0xE76C, 0 };
 	dc.DrawText(m_bHasIconFont ? collapseGlyph : _T(">"), -1, &collapseRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 	dc.SelectFont(hOldFont);
 	DrawHorizontalLine(dc, rect.left + S(1), rect.right, rect.top + nHeader - 1, m_colors.Border);
 
-	// content below the header, shifted by the scroll position
+	// Content below the header, shifted by the scroll position
 	int nVisibleHeight = rect.Height() - nHeader;
 	int nMaxScroll = max(0, m_nSideContentHeight - nVisibleHeight);
 	m_nSideScroll = min(m_nSideScroll, nMaxScroll);
@@ -1664,12 +2228,20 @@ void CWindowChrome::PaintSidePanel(CDC& dc) {
 	::DeleteObject(hClip);
 	dc.SetViewportOrg(oldOrigin);
 
-	// scroll indicator
-	if (m_nSideContentHeight > nVisibleHeight) {
-		int nBarHeight = max(S(24), nVisibleHeight * nVisibleHeight / m_nSideContentHeight);
-		int nBarTop = rect.top + nHeader + (nVisibleHeight - nBarHeight) * m_nSideScroll / max(1, m_nSideContentHeight - nVisibleHeight);
-		int nBarWidth = S(4);
-		FillRoundRect(dc, CRect(rect.right - nBarWidth - S(3), nBarTop, rect.right - S(3), nBarTop + nBarHeight), m_colors.Border, nBarWidth);
+	// Interactive Fluent scrollbar (widens on hover / drag)
+	if (m_nSideContentHeight > nVisibleHeight && nVisibleHeight > S(32)) {
+		bool bActive = m_bHoverScrollbar || m_eDragMode == DRAG_SCROLLBAR;
+		int nBarWidth = bActive ? S(7) : S(4);
+		int nMarginV = S(4);
+		int nTrackTop = rect.top + nHeader + nMarginV;
+		int nTrackBottom = rect.bottom - nMarginV;
+		int nTrackHeight = max(1, nTrackBottom - nTrackTop);
+		int nBarHeight = max(S(28), (int)((__int64)nTrackHeight * nVisibleHeight / m_nSideContentHeight));
+		int nBarTop = nTrackTop + (int)((__int64)(nTrackHeight - nBarHeight) * m_nSideScroll / max(1, m_nSideContentHeight - nVisibleHeight));
+		m_sideScrollTrackRect = CRect(rect.right - S(10), nTrackTop, rect.right - S(2), nTrackBottom);
+		m_sideScrollThumbRect = CRect(rect.right - nBarWidth - S(3), nBarTop, rect.right - S(3), nBarTop + nBarHeight);
+		COLORREF thumbColor = (m_eDragMode == DRAG_SCROLLBAR) ? m_colors.Accent : bActive ? m_colors.BorderStrong : m_colors.Border;
+		FillRoundRect(dc, m_sideScrollThumbRect, thumbColor, nBarWidth);
 	}
 }
 
@@ -1749,6 +2321,59 @@ int CWindowChrome::PaintInfoTab(CDC& dc, int nWidth, int nY) {
 		dc.SelectFont(hPrevFont);
 		nY += nStar;
 	}
+
+	// Compact EXIF camera pill chips (Focal length, Aperture, Shutter, ISO)
+	CEXIFReader* pExifReader = pImage->GetEXIFReader();
+	if (pExifReader != NULL) {
+		std::vector<CString> chips;
+		if (pExifReader->GetFocalLengthPresent() && pExifReader->GetFocalLength() > 0.0) {
+			CString s; s.Format(_T("%.0f mm"), pExifReader->GetFocalLength());
+			chips.push_back(s);
+		}
+		if (pExifReader->GetFNumberPresent() && pExifReader->GetFNumber() > 0.0) {
+			CString s; s.Format(_T("f/%.1f"), pExifReader->GetFNumber());
+			chips.push_back(s);
+		}
+		if (pExifReader->GetExposureTimePresent()) {
+			const Rational& et = pExifReader->GetExposureTime();
+			if (et.Numerator > 0 && et.Denominator > 0) {
+				CString s;
+				if (et.Numerator < et.Denominator) {
+					s.Format(_T("1/%u s"), (unsigned int)((double)et.Denominator / et.Numerator + 0.5));
+				} else {
+					s.Format(_T("%.1f s"), (double)et.Numerator / et.Denominator);
+				}
+				chips.push_back(s);
+			}
+		}
+		if (pExifReader->GetISOSpeedPresent()) {
+			CString s; s.Format(_T("ISO %d"), pExifReader->GetISOSpeed());
+			chips.push_back(s);
+		}
+		if (!chips.empty()) {
+			nY += S(8);
+			HFONT hPrevFont = dc.SelectFont(m_hSmallFont);
+			int nChipH = S(22);
+			int nChipX = nPad;
+			for (const CString& sChip : chips) {
+				CRect measure(0, 0, 0, 0);
+				dc.DrawText(sChip, -1, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+				int nChipW = measure.Width() + S(14);
+				if (nChipX > nPad && nChipX + nChipW > nPad + nInnerWidth) {
+					nChipX = nPad;
+					nY += nChipH + S(5);
+				}
+				CRect chipRect(nChipX, nY, min(nPad + nInnerWidth, nChipX + nChipW), nY + nChipH);
+				FillRoundRect(dc, chipRect, m_colors.ButtonBackground, nChipH, m_colors.Border);
+				dc.SetTextColor(m_colors.Text);
+				dc.DrawText(sChip, -1, &chipRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+				nChipX += nChipW + S(5);
+			}
+			dc.SelectFont(hPrevFont);
+			nY += nChipH;
+		}
+	}
+
 	nY += nGap;
 	DrawHorizontalLine(dc, nPad, nPad + nInnerWidth, nY, m_colors.Border);
 	nY += nGap + S(2);
@@ -1943,7 +2568,7 @@ int CWindowChrome::PaintEditTab(CDC& dc, int nWidth, int nY) {
 		return textRect.bottom + nPad;
 	}
 
-	// buttons at the top: compare and reset
+	// buttons at the top: Auto, Compare and Reset
 	int nButtonHeight = S(SIDE_BUTTON_HEIGHT);
 	int nHalf = (nInnerWidth - 2 * S(6)) / 3;
 	struct { LPCTSTR Text; int Command; LPCTSTR Tooltip; } topButtons[] = {
@@ -1959,74 +2584,125 @@ int CWindowChrome::PaintEditTab(CDC& dc, int nWidth, int nY) {
 			(topButtons[i].Command == IDM_AUTO_ENHANCE && m_pMainDlg->IsAutoContrast() && m_pMainDlg->IsLDC());
 		PaintSideButton(dc, buttonRect, CNLS::GetString(topButtons[i].Text), bChecked, bHover, true);
 	}
-	nY += nButtonHeight + S(10);
+	nY += nButtonHeight + S(6);
+
+	// Quick tone presets row (Vivid, B&W, Warm, Cool)
+	{
+		struct { LPCTSTR Text; int Command; } presets[] = {
+			{ _T("Vivid"), IDM_PRESET_VIVID },
+			{ _T("B&W"), IDM_PRESET_BW },
+			{ _T("Warm"), IDM_PRESET_WARM },
+			{ _T("Cool"), IDM_PRESET_COOL },
+		};
+		int nPresetH = S(24);
+		int nPresetGap = S(5);
+		int nPresetW = (nInnerWidth - 3 * nPresetGap) / 4;
+		HFONT hPrevFont = dc.SelectFont(m_hSmallFont);
+		for (int i = 0; i < 4; i++) {
+			int nX = nPad + i * (nPresetW + nPresetGap);
+			int nR = (i == 3) ? (nPad + nInnerWidth) : (nX + nPresetW);
+			CRect presetRect(nX, nY, nR, nY + nPresetH);
+			AddSideHit(SH_Button, presets[i].Command, presetRect, NULL);
+			bool bHover = m_nHoverSide == (int)m_sideHits.size() - 1;
+			PaintSideButton(dc, presetRect, CNLS::GetString(presets[i].Text), false, bHover, true);
+		}
+		dc.SelectFont(hPrevFont);
+		nY += nPresetH + S(10);
+	}
 
 	int nGroup = -1;
 	LPCTSTR groupTitles[] = { _T("Tone and color"), _T("Local density correction"), _T("Automatic correction") };
-	int nTrackHeight = S(14);
+	int nTrackHeight = S(18);
+	float fScale = (float)max(1.0, HelpersGUI::ScreenScaling);
+
 	for (int nSlider = 0; nSlider < (int)m_sliders.size(); nSlider++) {
 		const CSideSlider& slider = m_sliders[nSlider];
 		if (slider.Group != nGroup) {
-			// group header, the groups 1 and 2 have a check box to switch the correction on and off
+			// group header; groups 1 and 2 have a Fluent toggle switch on the right
 			nGroup = slider.Group;
-			nY += S(4);
-			int nCheck = S(14);
-			int nTextX = nPad;
+			nY += (nGroup > 0) ? S(8) : S(2);
 			if (nGroup > 0) {
-				CRect checkRect(nPad, nY + S(2), nPad + nCheck, nY + S(2) + nCheck);
-				PaintCheckBox(dc, checkRect, IsSliderGroupEnabled(nGroup));
-				nTextX += nCheck + S(8);
+				DrawHorizontalLine(dc, nPad, nPad + nInnerWidth, nY - S(4), m_colors.Border);
+				nY += S(4);
 			}
+			int nRowH = S(22);
+			CRect rowHitRect(nPad, nY, nPad + nInnerWidth, nY + nRowH);
+			bool bGroupHover = false;
+			if (nGroup > 0) {
+				AddSideHit(SH_GroupCheck, nGroup, rowHitRect, _T("Switch this correction on or off"));
+				bGroupHover = (m_nHoverSide == (int)m_sideHits.size() - 1);
+			}
+			int nSwitchW = S(32), nSwitchH = S(16);
+			int nTitleRight = (nGroup > 0) ? (nPad + nInnerWidth - nSwitchW - S(8)) : (nPad + nInnerWidth);
 			dc.SelectFont(m_hBoldFont);
-			dc.SetTextColor(m_colors.DimText);
-			CRect titleRect(nTextX, nY, nPad + nInnerWidth, nY + S(18));
-			dc.DrawText(CNLS::GetString(groupTitles[nGroup]), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+			dc.SetTextColor((nGroup == 0 || IsSliderGroupEnabled(nGroup)) ? m_colors.Text : m_colors.DimText);
+			CRect titleRect(nPad, nY, nTitleRight, nY + nRowH);
+			dc.DrawText(CNLS::GetString(groupTitles[nGroup]), -1, &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 			dc.SelectFont(m_hFont);
 			if (nGroup > 0) {
-				AddSideHit(SH_GroupCheck, nGroup, CRect(nPad, nY, nPad + nInnerWidth, nY + S(18)), _T("Switch this correction on or off"));
+				int nSwitchY = nY + (nRowH - nSwitchH) / 2;
+				CRect switchRect(nPad + nInnerWidth - nSwitchW, nSwitchY, nPad + nInnerWidth, nSwitchY + nSwitchH);
+				Gdiplus::Graphics g(dc.m_hDC);
+				g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+				UIGraphics::DrawToggleSwitch(g, switchRect, IsSliderGroupEnabled(nGroup), bGroupHover, true, fScale,
+					m_colors.Accent, m_colors.AccentText, m_colors.ButtonBackground, m_colors.BorderStrong, m_colors.DimText);
 			}
-			nY += S(24);
+			nY += nRowH + S(4);
 		}
 
 		bool bEnabled = IsSliderGroupEnabled(slider.Group);
 		double dValue = pParams->*slider.Value;
-		// label and value
-		dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.DimText);
-		CRect labelRect(nPad, nY, nPad + nInnerWidth, nY + S(16));
-		dc.DrawText(CNLS::GetString(slider.Name), -1, &labelRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		double dDefault = GetSliderDefault(slider);
+		bool bModified = fabs(dValue - dDefault) > 0.005;
+
+		// Label and numeric value (modified values become a clickable single-slider reset pill)
 		TCHAR buff[16];
-		// sliders with inverted direction show the value as seen on the slider (temperature: positive is warmer)
 		double dShown = (slider.Inverted && !slider.Logarithmic) ? -dValue : dValue;
 		_stprintf_s(buff, 16, _T("%.2f"), fabs(dShown) < 0.005 ? 0.0 : dShown); // no "-0.00"
-		dc.SetTextColor(fabs(dValue - GetSliderDefault(slider)) > 0.005 ? m_colors.Accent : m_colors.DimText);
-		dc.DrawText(buff, -1, &labelRect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-		nY += S(18);
 
-		// track with the default position mark and the knob
+		int nLabelH = S(18);
+		HFONT hValFont = dc.SelectFont(m_hSmallFont);
+		CRect valMeasure(0, 0, 0, 0);
+		dc.DrawText(buff, -1, &valMeasure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+		int nValW = valMeasure.Width() + S(12);
+		CRect valRect(nPad + nInnerWidth - nValW, nY, nPad + nInnerWidth, nY + nLabelH);
+		bool bValHover = false;
+		if (bEnabled && bModified) {
+			AddSideHit(SH_SliderReset, nSlider, valRect, _T("Click to reset"));
+			bValHover = (m_nHoverSide == (int)m_sideHits.size() - 1);
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			UIGraphics::FillRoundRect(g, valRect, bValHover ? m_colors.Hover : m_colors.Checked, (float)S(4),
+				bValHover ? m_colors.Accent : CLR_INVALID, 1.0f);
+		}
+		dc.SetTextColor(bModified && bEnabled ? m_colors.Accent : m_colors.DimText);
+		dc.DrawText(buff, -1, &valRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		dc.SelectFont(hValFont);
+
+		dc.SetTextColor(bEnabled ? m_colors.Text : m_colors.DimText);
+		CRect labelRect(nPad, nY, max(nPad, valRect.left - S(4)), nY + nLabelH);
+		dc.DrawText(CNLS::GetString(slider.Name), -1, &labelRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+		nY += nLabelH + S(1);
+
+		// Fluent pill slider track with default tick and anti-aliased dual-ring thumb
 		CRect hitRect(nPad, nY, nPad + nInnerWidth, nY + nTrackHeight);
 		AddSideHit(SH_Slider, nSlider, hitRect, _T("Drag to change, double click to reset"));
-		bool bSliderHover = m_nHoverSide == (int)m_sideHits.size() - 1;
-		int nMargin = S(7);
+		bool bSliderHover = (m_nHoverSide == (int)m_sideHits.size() - 1);
+		bool bSliderDragging = (m_eDragMode == DRAG_SLIDER && m_nDragSlider == nSlider);
+		int nMargin = S(8);
 		int nTrackLeft = hitRect.left + nMargin, nTrackRight = hitRect.right - nMargin;
 		int nTrackY = hitRect.top + nTrackHeight / 2;
-		FillRoundRect(dc, CRect(nTrackLeft, nTrackY - S(1), nTrackRight, nTrackY + S(2)), m_colors.Border, S(3));
-		int nDefaultX = nTrackLeft + (int)(SliderToPosition(slider, GetSliderDefault(slider)) * (nTrackRight - nTrackLeft) + 0.5);
-		dc.FillSolidRect(nDefaultX, nTrackY - S(4), max(1, S(1)), S(9), m_colors.DimText);
+		int nDefaultX = nTrackLeft + (int)(SliderToPosition(slider, dDefault) * (nTrackRight - nTrackLeft) + 0.5);
 		int nKnobX = nTrackLeft + (int)(SliderToPosition(slider, dValue) * (nTrackRight - nTrackLeft) + 0.5);
-		if (bEnabled && nKnobX != nDefaultX) {
-			FillRoundRect(dc, CRect(min(nDefaultX, nKnobX), nTrackY - S(1), max(nDefaultX, nKnobX), nTrackY + S(2)), m_colors.Accent, S(3));
+		{
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			UIGraphics::DrawPillSlider(g, nTrackLeft, nTrackRight, nTrackY, nDefaultX, nKnobX, fScale,
+				m_colors.Border, m_colors.Accent, m_colors.DimText,
+				m_colors.ButtonBackground, bSliderDragging ? m_colors.Text : m_colors.Accent,
+				bEnabled, bSliderHover, bSliderDragging);
 		}
-		int nKnob = (m_nDragSlider == nSlider || bSliderHover) ? S(7) : S(6);
-		CRect knobRect(nKnobX - nKnob, nTrackY - nKnob, nKnobX + nKnob, nTrackY + nKnob);
-		COLORREF knobColor = !bEnabled ? m_colors.Border : (m_nDragSlider == nSlider) ? m_colors.Text : m_colors.Accent;
-		CBrush knobBrush;
-		knobBrush.CreateSolidBrush(knobColor);
-		HBRUSH hOldBrush = dc.SelectBrush(knobBrush);
-		HPEN hOldPen = dc.SelectPen((HPEN)::GetStockObject(NULL_PEN));
-		dc.Ellipse(&knobRect);
-		dc.SelectPen(hOldPen);
-		dc.SelectBrush(hOldBrush);
-		nY += nTrackHeight + S(8);
+		nY += nTrackHeight + S(6);
 	}
 
 	// crop and straighten
@@ -2225,45 +2901,14 @@ int CWindowChrome::PaintDrawTab(CDC& dc, int nWidth, int nY) {
 
 void CWindowChrome::PaintHistogram(CDC& dc, const CRect& rect) {
 	const CHistogram* pHistogram = m_pMainDlg->GetCurrentImage()->GetProcessedHistogram();
-	dc.FillSolidRect(&rect, m_colors.Background);
-	if (pHistogram == NULL || rect.Width() < 2 || rect.Height() < 2) {
+	Gdiplus::Graphics g(dc.m_hDC);
+	g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+	float fScale = (float)max(1.0, HelpersGUI::ScreenScaling);
+	if (pHistogram == NULL) {
+		UIGraphics::FillRoundRect(g, rect, m_colors.Background, 6.0f * fScale, m_colors.Border, 1.0f);
 		return;
 	}
-	const int* channels[4] = { pHistogram->GetChannelGrey(), pHistogram->GetChannelR(), pHistogram->GetChannelG(), pHistogram->GetChannelB() };
-	// scale to the highest value, the extreme bins 0 and 255 often contain clipped pixels and are not used for scaling
-	int nMax = 1;
-	for (int c = 0; c < 4; c++) {
-		for (int i = 1; i < 255; i++) {
-			nMax = max(nMax, channels[c][i]);
-		}
-	}
-	int nW = rect.Width(), nH = rect.Height();
-
-	// luminance as filled area
-	COLORREF greyColor = CSettingsProvider::This().ChromeDarkTheme() ? RGB(110, 110, 110) : RGB(180, 180, 180);
-	for (int x = 0; x < nW; x++) {
-		int nBin = x * 256 / nW;
-		int nValue = min(nH, (int)((__int64)channels[0][nBin] * nH / nMax));
-		if (nValue > 0) {
-			dc.FillSolidRect(rect.left + x, rect.bottom - nValue, 1, nValue, greyColor);
-		}
-	}
-
-	// color channels as lines
-	const COLORREF channelColors[3] = { RGB(235, 80, 80), RGB(80, 200, 100), RGB(90, 140, 255) };
-	for (int c = 1; c < 4; c++) {
-		CPen pen;
-		pen.CreatePen(PS_SOLID, max(1, S(1)), channelColors[c - 1]);
-		HPEN hOldPen = dc.SelectPen(pen);
-		for (int x = 0; x < nW; x++) {
-			int nBin = x * 256 / nW;
-			int nValue = min(nH - 1, (int)((__int64)channels[c][nBin] * (nH - 1) / nMax));
-			if (x == 0) {
-				dc.MoveTo(rect.left, rect.bottom - 1 - nValue);
-			} else {
-				dc.LineTo(rect.left + x, rect.bottom - 1 - nValue);
-			}
-		}
-		dc.SelectPen(hOldPen);
-	}
+	UIGraphics::DrawSmoothHistogram(g, rect,
+		pHistogram->GetChannelGrey(), pHistogram->GetChannelR(), pHistogram->GetChannelG(), pHistogram->GetChannelB(),
+		DarkUI::IsDark(), m_colors.Background, m_colors.Border, fScale);
 }

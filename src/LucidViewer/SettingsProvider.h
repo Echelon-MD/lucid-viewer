@@ -134,12 +134,18 @@ public:
 	bool BeepSoundAlert() { return m_bBeepSoundAlert; }
 	bool WindowBorderlessOnStartup() { return m_bWindowBorderlessOnStartup; }
 	bool WindowAlwaysOnTopOnStartup() { return m_bWindowAlwaysOnTopOnStartup; }
+	enum EChromeThemeMode { THEME_DARK = 0, THEME_LIGHT = 1, THEME_AUTO = 2 };
+
 	bool ShowToolbar() { return m_bShowToolbar; }
 	bool ShowStatusBar() { return m_bShowStatusBar; }
 	bool ShowSidePanel() { return m_bShowSidePanel; }
 	bool SidePanelCollapsed() { return m_bSidePanelCollapsed; }
 	int SidePanelWidth() { return m_nSidePanelWidth; }
-	bool ChromeDarkTheme() { return m_bChromeDarkTheme; }
+	EChromeThemeMode ChromeThemeMode() { return m_eChromeThemeMode; }
+	bool ChromeDarkTheme();
+	bool UseSystemAccentColor() { return m_bUseSystemAccentColor; }
+	bool CompactToolbar() { return m_bCompactToolbar && !m_bClassicUI; }
+	bool ClassicUI() { return m_bClassicUI; }
 	LPCTSTR ConvertCustomPresets() { return m_sConvertCustomPresets; }
 	LPCTSTR ConvertOutputFolder() { return m_sConvertOutputFolder; }
 	LPCTSTR ScreenshotFolder() { return m_sScreenshotFolder; }
@@ -188,6 +194,10 @@ public:
 
 	// Saves the visibility of toolbar, status bar and side panel to the user INI file
 	void SaveWindowChromeSettings(bool bShowToolbar, bool bShowStatusBar, bool bShowSidePanel, bool bSidePanelCollapsed);
+	void SaveSidePanelWidth(int nWidth);
+	void SaveChromeThemeMode(EChromeThemeMode eMode);
+	void SaveCompactToolbar(bool bCompact);
+	void SaveClassicUI(bool bClassic);
 	// Settings of the settings window. The theme and the language are only written, they are used after a restart.
 	void SaveGeneralSettings(bool bDarkTheme, int nSidePanelWidth, LPCTSTR sLanguage, int nJPEGSaveQuality,
 		LPCTSTR sConvertCustomPresets, LPCTSTR sConvertOutputFolder);
@@ -342,7 +352,10 @@ private:
 	bool m_bShowSidePanel;
 	bool m_bSidePanelCollapsed;
 	int m_nSidePanelWidth;
-	bool m_bChromeDarkTheme;
+	EChromeThemeMode m_eChromeThemeMode;
+	bool m_bUseSystemAccentColor;
+	bool m_bCompactToolbar;
+	bool m_bClassicUI;
 	CString m_sConvertCustomPresets;
 	CString m_sConvertOutputFolder;
 	CString m_sScreenshotFolder;

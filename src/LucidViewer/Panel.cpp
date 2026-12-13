@@ -2,6 +2,7 @@
 #include "Panel.h"
 #include "HelpersGUI.h"
 #include "SettingsProvider.h"
+#include "UIGraphics.h"
 
 /////////////////////////////////////////////////////////////////////////////////////////////
 // CPanel
@@ -163,11 +164,19 @@ void CPanel::ReleaseMouse(CUICtrl* pCtrl) {
 }
 
 void CPanel::PaintFrameAroundPanel(CDC & dc, const CRect& rect, const CPoint& offset) {
+	CRect rectCopy = rect;
+	rectCopy.OffsetRect(offset);
+	if (!CSettingsProvider::This().ClassicUI()) {
+		Gdiplus::Graphics g(dc.m_hDC);
+		g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+		float radius = min(12.0f * scale, min((float)rectCopy.Width(), (float)rectCopy.Height()) * 0.45f);
+		UIGraphics::FillRoundRect(g, rectCopy, CLR_INVALID, radius, RGB(255, 255, 255), max(1.0f, scale), 0, 56);
+		return;
+	}
 	HPEN hPen = ::CreatePen(PS_SOLID, 1, CSettingsProvider::This().ColorGUI());
 	HPEN hOldPen = dc.SelectPen(hPen);;
 	dc.SelectStockBrush(HOLLOW_BRUSH);
-	CRect rectCopy = rect;
-	rectCopy.OffsetRect(offset);
 	dc.Rectangle(rectCopy);
 	if (HelpersGUI::ScreenScaling >= 2) {
 		rectCopy.DeflateRect(1, 1);

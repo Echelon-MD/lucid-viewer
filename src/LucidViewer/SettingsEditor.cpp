@@ -302,7 +302,8 @@ static const int ID_FIRST_CONTROL = 1000, ID_FIRST_RESET = 3000;
 // The first page shows the settings changed most often, in this order
 static const TCHAR* COMMON_CATEGORY = _T("Frequently used");
 static LPCTSTR s_commonKeys[] = {
-	_T("Language"), _T("ChromeTheme"), _T("ShowToolbar"), _T("ShowStatusBar"), _T("ShowSidePanel"), _T("ShowFilmstrip"), _T("SidePanelWidth"),
+	_T("Language"), _T("ChromeTheme"), _T("UseSystemAccentColor"), _T("CompactToolbar"), _T("ClassicUI"),
+	_T("ShowToolbar"), _T("ShowStatusBar"), _T("ShowSidePanel"), _T("ShowFilmstrip"), _T("SidePanelWidth"),
 	_T("SingleInstance"), _T("DefaultWindowRect"), _T("NavigateWithMouseWheel"), _T("BackgroundColor"), _T("HighQualityResampling"),
 	_T("JPEGSaveQuality"), _T("WEBPSaveQuality"), _T("DeleteConfirmation"), _T("ScreenshotHotkey"), _T("ScreenshotTextHotkey"),
 	_T("ScreenshotFolder"), _T("OcrLanguage"), _T("ConvertOutputFolder"), _T("ShowStartScreen"),

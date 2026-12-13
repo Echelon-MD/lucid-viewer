@@ -7,6 +7,8 @@
 #include "SettingsProvider.h"
 #include "HelpersGUI.h"
 #include "CoreUtils.h"
+#include "DarkUI.h"
+#include "UIGraphics.h"
 #include <gdiplus.h>
 #include <dwmapi.h>
 #include <d3d11.h>
@@ -303,16 +305,25 @@ static LRESULT CALLBACK ToastWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM
 			HDC hDC = ::BeginPaint(hWnd, &ps);
 			CRect rect;
 			::GetClientRect(hWnd, &rect);
-			HBRUSH hBrush = ::CreateSolidBrush(RGB(36, 36, 36));
-			::FillRect(hDC, &rect, hBrush);
-			::DeleteObject(hBrush);
+			const DarkUI::CPalette& pal = DarkUI::Colors();
+			{
+				Gdiplus::Graphics g(hDC);
+				g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+				UIGraphics::FillRoundRect(g, rect, pal.Surface, 0.0f, pal.BorderStrong, 1.0f);
+				CRect barRc(rect.left, rect.top, rect.left + 4, rect.bottom);
+				Gdiplus::SolidBrush accBrush(UIGraphics::ToColor(pal.Accent));
+				g.FillRectangle(&accBrush, barRc.left, barRc.top, barRc.Width(), barRc.Height());
+			}
 			HFONT hFont = (HFONT)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
 			HGDIOBJ hOldFont = ::SelectObject(hDC, hFont);
 			::SetBkMode(hDC, TRANSPARENT);
-			::SetTextColor(hDC, RGB(240, 240, 240));
+			::SetTextColor(hDC, pal.Text);
 			TCHAR sText[512];
 			::GetWindowText(hWnd, sText, 512);
-			::DrawText(hDC, sText, -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+			CRect textRc = rect;
+			textRc.left += 10;
+			textRc.right -= 10;
+			::DrawText(hDC, sText, -1, &textRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 			::SelectObject(hDC, hOldFont);
 			::EndPaint(hWnd, &ps);
 			return 0;
@@ -888,6 +899,31 @@ static const COLORREF COLOR_TEXT = RGB(240, 240, 240);
 static const COLORREF s_palette[] = { RGB(230, 40, 40), RGB(255, 140, 0), RGB(250, 210, 0), RGB(40, 180, 70),
 	RGB(30, 120, 230), RGB(150, 70, 200), RGB(0, 0, 0), RGB(255, 255, 255) };
 
+static void LoadCapturePrefs(COLORREF& color, int& nWidth) {
+	HKEY hKey = NULL;
+	if (::RegOpenKeyEx(HKEY_CURRENT_USER, _T("Software\\LucidViewer\\ScreenCapture"), 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+		DWORD val = 0, sz = sizeof(val), type = 0;
+		if (::RegQueryValueEx(hKey, _T("Color"), NULL, &type, (LPBYTE)&val, &sz) == ERROR_SUCCESS && type == REG_DWORD) {
+			color = (COLORREF)val;
+		}
+		sz = sizeof(val);
+		if (::RegQueryValueEx(hKey, _T("Width"), NULL, &type, (LPBYTE)&val, &sz) == ERROR_SUCCESS && type == REG_DWORD && val >= 2 && val <= 16) {
+			nWidth = (int)val;
+		}
+		::RegCloseKey(hKey);
+	}
+}
+
+static void SaveCapturePrefs(COLORREF color, int nWidth) {
+	HKEY hKey = NULL;
+	if (::RegCreateKeyEx(HKEY_CURRENT_USER, _T("Software\\LucidViewer\\ScreenCapture"), 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
+		DWORD c = (DWORD)color, w = (DWORD)nWidth;
+		::RegSetValueEx(hKey, _T("Color"), 0, REG_DWORD, (const BYTE*)&c, sizeof(c));
+		::RegSetValueEx(hKey, _T("Width"), 0, REG_DWORD, (const BYTE*)&w, sizeof(w));
+		::RegCloseKey(hKey);
+	}
+}
+
 COverlay::COverlay(CScreen& screen, EMode eMode) : m_screen(screen), m_eMode(eMode) {
 	m_hWnd = NULL;
 	m_hMemDC = m_hBrightDC = m_hDarkDC = NULL;
@@ -906,7 +942,11 @@ COverlay::COverlay(CScreen& screen, EMode eMode) : m_screen(screen), m_eMode(eMo
 	m_bTextLayer = false;
 	m_nTextStart = m_nTextEnd = -1;
 	m_annotations.SetTool(CAnnotations::TOOL_NONE);
-	m_annotations.SetWidth(3);
+	COLORREF savedColor = m_annotations.GetColor();
+	int savedWidth = 3;
+	LoadCapturePrefs(savedColor, savedWidth);
+	m_annotations.SetColor(savedColor);
+	m_annotations.SetWidth(savedWidth);
 }
 
 COverlay::~COverlay() {
@@ -1615,6 +1655,7 @@ void COverlay::OnButton(EButton eButton, int nIndex) {
 			return;
 		case BTN_SWATCH:
 			m_annotations.SetColor(m_buttons[nIndex].Swatch);
+			SaveCapturePrefs(m_annotations.GetColor(), m_annotations.GetWidth());
 			m_bColorPopup = false;
 			if (m_annotations.GetTool() == CAnnotations::TOOL_NONE) m_annotations.SetTool(CAnnotations::TOOL_PEN);
 			UpdateWindow();
@@ -1625,6 +1666,7 @@ void COverlay::OnButton(EButton eButton, int nIndex) {
 			int nNext = widths[0];
 			for (int i = 0; i < 4; i++) if (widths[i] > m_annotations.GetWidth()) { nNext = widths[i]; break; }
 			m_annotations.SetWidth(nNext);
+			SaveCapturePrefs(m_annotations.GetColor(), m_annotations.GetWidth());
 			UpdateWindow();
 			return;
 		}
@@ -1742,7 +1784,13 @@ void COverlay::OnMouseMove(CPoint pt) {
 	CRect screenRect(0, 0, m_screen.Width, m_screen.Height);
 	switch (m_eDrag) {
 		case DRAG_NEW: {
-			CRect selection(m_dragStart, pt);
+			CPoint endPt = pt;
+			if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+				float fx = (float)pt.x, fy = (float)pt.y;
+				CoreUtils::ConstrainShapeEndpoint((float)m_dragStart.x, (float)m_dragStart.y, (float)pt.x, (float)pt.y, false, fx, fy);
+				endPt = CPoint((int)(fx + 0.5f), (int)(fy + 0.5f));
+			}
+			CRect selection(m_dragStart, endPt);
 			selection.NormalizeRect();
 			selection.IntersectRect(&selection, &screenRect);
 			if (selection.Width() > 2 || selection.Height() > 2 || m_bHasSelection) {

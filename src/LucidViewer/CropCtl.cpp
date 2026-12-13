@@ -8,6 +8,8 @@
 #include "ZoomNavigatorCtl.h"
 #include "TimerEventIDs.h"
 #include "CropSizeDlg.h"
+#include "DarkUI.h"
+#include "UIGraphics.h"
 #include "HelpersGUI.h"
 #include "SettingsProvider.h"
 #include "NLS.h"
@@ -488,6 +490,98 @@ void CCropCtl::PaintCropRect(HDC hPaintDC) {
 	CRect cropRect = GetScreenCropRect();
 	if (!cropRect.IsRectEmpty()) {
 		HDC hDC = (hPaintDC == NULL) ? m_pMainDlg->GetDC() : hPaintDC;
+		if (!CSettingsProvider::This().ClassicUI()) {
+			float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+			const CRect& client = m_pMainDlg->ClientRect();
+			{
+				Gdiplus::Graphics g(hDC);
+				g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+				// Dim outside area cleanly (4 non-overlapping rectangles)
+				Gdiplus::SolidBrush dimBrush(Gdiplus::Color(118, 0, 0, 0));
+				if (cropRect.top > client.top)
+					g.FillRectangle(&dimBrush, client.left, client.top, client.Width(), cropRect.top - client.top);
+				if (cropRect.bottom < client.bottom)
+					g.FillRectangle(&dimBrush, client.left, cropRect.bottom, client.Width(), client.bottom - cropRect.bottom);
+				if (cropRect.left > client.left)
+					g.FillRectangle(&dimBrush, client.left, cropRect.top, cropRect.left - client.left, cropRect.Height());
+				if (cropRect.right < client.right)
+					g.FillRectangle(&dimBrush, cropRect.right, cropRect.top, client.right - cropRect.right, cropRect.Height());
+
+				// 3x3 Rule-of-Thirds guide lines
+				if (cropRect.Width() > HelpersGUI::ScaleToScreen(48) && cropRect.Height() > HelpersGUI::ScaleToScreen(48)) {
+					Gdiplus::Pen gridPen(Gdiplus::Color(108, 255, 255, 255), max(1.0f, scale * 0.85f));
+					for (int i = 1; i <= 2; i++) {
+						float gx = cropRect.left + cropRect.Width() * (i / 3.0f);
+						float gy = cropRect.top + cropRect.Height() * (i / 3.0f);
+						g.DrawLine(&gridPen, gx, (float)cropRect.top, gx, (float)cropRect.bottom);
+						g.DrawLine(&gridPen, (float)cropRect.left, gy, (float)cropRect.right, gy);
+					}
+				}
+
+				// Crisp border + accent L-brackets at corners
+				Gdiplus::Pen borderPen(Gdiplus::Color(235, 255, 255, 255), max(1.5f, 1.5f * scale));
+				g.DrawRectangle(&borderPen, (float)cropRect.left, (float)cropRect.top, (float)cropRect.Width(), (float)cropRect.Height());
+
+				if (m_eCropMode != CM_FixedSize && cropRect.Width() > m_nHandleSize * 2 && cropRect.Height() > m_nHandleSize * 2) {
+					COLORREF accent = DarkUI::Colors().Accent;
+					float arm = min(14.0f * scale, min((float)cropRect.Width(), (float)cropRect.Height()) * 0.25f);
+					Gdiplus::Pen cornerPen(UIGraphics::ToColor(accent, 255), max(3.0f, 3.0f * scale));
+					cornerPen.SetStartCap(Gdiplus::LineCapRound);
+					cornerPen.SetEndCap(Gdiplus::LineCapRound);
+					float l = (float)cropRect.left, t = (float)cropRect.top, r = (float)cropRect.right, b = (float)cropRect.bottom;
+					g.DrawLine(&cornerPen, l, t + arm, l, t); g.DrawLine(&cornerPen, l, t, l + arm, t);
+					g.DrawLine(&cornerPen, r - arm, t, r, t); g.DrawLine(&cornerPen, r, t, r, t + arm);
+					g.DrawLine(&cornerPen, l, b - arm, l, b); g.DrawLine(&cornerPen, l, b, l + arm, b);
+					g.DrawLine(&cornerPen, r - arm, b, r, b); g.DrawLine(&cornerPen, r, b, r, b - arm);
+
+					if (cropRect.Width() > m_nHandleSize * 10 && cropRect.Height() > m_nHandleSize * 10) {
+						float rad = 4.0f * scale;
+						Gdiplus::SolidBrush dotFill(Gdiplus::Color(255, 255, 255, 255));
+						Gdiplus::Pen dotRing(UIGraphics::ToColor(accent, 230), max(1.5f, 1.5f * scale));
+						float mx = (l + r) * 0.5f, my = (t + b) * 0.5f;
+						float pts[4][2] = { { mx, t }, { mx, b }, { l, my }, { r, my } };
+						for (int i = 0; i < 4; i++) {
+							g.FillEllipse(&dotFill, pts[i][0] - rad, pts[i][1] - rad, rad * 2, rad * 2);
+							g.DrawEllipse(&dotRing, pts[i][0] - rad, pts[i][1] - rad, rad * 2, rad * 2);
+						}
+					}
+				}
+			}
+
+			// Compact pixel dimensions pill badge
+			CRect imgCrop = GetImageCropRect(false);
+			if (imgCrop.Width() > 0 && imgCrop.Height() > 0) {
+				CString sDim;
+				sDim.Format(_T("%d \x00D7 %d px"), imgCrop.Width(), imgCrop.Height());
+				CDC dcHandle; dcHandle.Attach(hDC);
+				HelpersGUI::SelectDefaultGUIFont(dcHandle);
+				CRect measure(0, 0, 0, 0);
+				dcHandle.DrawText(sDim, -1, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+				int nPadX = HelpersGUI::ScaleToScreen(8), nPadY = HelpersGUI::ScaleToScreen(3);
+				int nBadgeW = measure.Width() + 2 * nPadX;
+				int nBadgeH = measure.Height() + 2 * nPadY;
+				int nBadgeX = max(client.left + HelpersGUI::ScaleToScreen(6), min(client.right - nBadgeW - HelpersGUI::ScaleToScreen(6), cropRect.left));
+				int nBadgeY = (cropRect.bottom + nBadgeH + HelpersGUI::ScaleToScreen(8) < client.bottom)
+					? (cropRect.bottom + HelpersGUI::ScaleToScreen(6))
+					: (cropRect.top + HelpersGUI::ScaleToScreen(6));
+				CRect badgeRc(nBadgeX, nBadgeY, nBadgeX + nBadgeW, nBadgeY + nBadgeH);
+				{
+					Gdiplus::Graphics gBadge(hDC);
+					gBadge.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+					UIGraphics::FillRoundRect(gBadge, badgeRc, RGB(20, 20, 24), nBadgeH * 0.5f, RGB(255, 255, 255), 1.0f, 212, 56);
+				}
+				dcHandle.SetBkMode(TRANSPARENT);
+				dcHandle.SetTextColor(RGB(242, 242, 246));
+				dcHandle.DrawText(sDim, -1, &badgeRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+				dcHandle.Detach();
+			}
+
+			if (hPaintDC == NULL) {
+				m_pMainDlg->ReleaseDC(hDC);
+			}
+			return;
+		}
 		::SelectObject(hDC, ::GetStockObject(HOLLOW_BRUSH));
 		::SelectObject(hDC, ::GetStockObject(BLACK_PEN));
 		::Rectangle(hDC, cropRect.left, cropRect.top, cropRect.right, cropRect.bottom);
@@ -522,6 +616,10 @@ void CCropCtl::PaintCropRect(HDC hPaintDC) {
 }
 
 void CCropCtl::InvalidateSceenCropRect() {
+	if (!CSettingsProvider::This().ClassicUI()) {
+		m_pMainDlg->Invalidate(FALSE);
+		return;
+	}
 	CRect cropRect = GetScreenCropRect();
 	if (!cropRect.IsRectEmpty()) {
 		int nHandleOffset = m_nHandleSize / 2 + 1;

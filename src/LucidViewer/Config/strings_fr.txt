@@ -1395,3 +1395,31 @@ Previous frame	Image précédente
 Play / Pause	Lecture / Pause
 Next frame	Image suivante
 Playback speed	Vitesse de lecture
+Main menu	Menu principal
+Commands	Commandes
+Compact toolbar	Barre d'outils compacte
+Classic interface	Interface classique
+Classic interface enabled.	Interface classique activée.
+Modern interface enabled.	Interface moderne activée.
+Theme	Thème
+System (Auto)	Système (Auto)
+Dark	Sombre
+Light	Clair
+Theme: System (Auto)	Thème : Système (Auto)
+Theme: Dark	Thème : Sombre
+Theme: Light	Thème : Clair
+Vivid	Vif
+B&W	N&B
+Warm	Chaud
+Cool	Froid
+Preset: Vivid	Préréglage : Vif
+Preset: B&W	Préréglage : Noir et blanc
+Preset: Warm	Préréglage : Chaud
+Preset: Cool	Préréglage : Froid
+Zoom level	Niveau de zoom
+Click to reset	Cliquer pour réinitialiser
+Drag to resize panel (double click to reset)	Glisser pour redimensionner le panneau (double-clic pour réinitialiser)
+selected	sélectionnés
+Pictures	Images
+Downloads	Téléchargements
+PDF	PDF

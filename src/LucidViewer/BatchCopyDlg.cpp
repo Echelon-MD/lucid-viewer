@@ -137,6 +137,7 @@ LRESULT CBatchCopyDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*l
 	HelpersGUI::FitDialogToTexts(m_hWnd);
 	// set after the fitting, a long path does not widen the dialog
 	m_lblFiles.SetWindowText(s);
+	DarkUI::ApplyToWindow(m_hWnd);
 
 	return TRUE;
 }

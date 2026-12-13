@@ -4,6 +4,7 @@
 #pragma once
 
 #include "resource.h"
+#include "DarkUI.h"
 
 // About dialog
 class CAboutDlg : public CDialogImpl<CAboutDlg>
@@ -14,10 +15,13 @@ public:
 	BEGIN_MSG_MAP(CAboutDlg)
 		MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
 		MESSAGE_HANDLER(WM_CLOSE, OnClose)
+		DARKUI_DIALOG_MSG_MAP()
 		COMMAND_ID_HANDLER(IDC_CLOSE, OnCloseDialog)
 		COMMAND_ID_HANDLER(IDCANCEL, OnCloseDialog)
 		NOTIFY_HANDLER(IDC_LICENSE, EN_LINK, OnLinkClicked)
 	END_MSG_MAP()
+
+	DARKUI_DIALOG_HANDLERS()
 
 	LRESULT OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnClose(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);

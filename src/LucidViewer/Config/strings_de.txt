@@ -1423,3 +1423,31 @@ Previous frame	Vorheriger Frame
 Play / Pause	Abspielen / Pause
 Next frame	Nächster Frame
 Playback speed	Abspielgeschwindigkeit
+Main menu	Hauptmenü
+Commands	Befehle
+Compact toolbar	Kompakte Symbolleiste
+Classic interface	Klassische Oberfläche
+Classic interface enabled.	Klassische Oberfläche aktiviert.
+Modern interface enabled.	Moderne Oberfläche aktiviert.
+Theme	Design
+System (Auto)	System (Auto)
+Dark	Dunkel
+Light	Hell
+Theme: System (Auto)	Design: System (Auto)
+Theme: Dark	Design: Dunkel
+Theme: Light	Design: Hell
+Vivid	Lebendig
+B&W	S/W
+Warm	Warm
+Cool	Kühl
+Preset: Vivid	Vorlage: Lebendig
+Preset: B&W	Vorlage: Schwarzweiß
+Preset: Warm	Vorlage: Warm
+Preset: Cool	Vorlage: Kühl
+Zoom level	Zoomstufe
+Click to reset	Zum Zurücksetzen klicken
+Drag to resize panel (double click to reset)	Zum Ändern der Breite ziehen (Doppelklick zum Zurücksetzen)
+selected	ausgewählt
+Pictures	Bilder
+Downloads	Downloads
+PDF	PDF

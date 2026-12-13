@@ -4,6 +4,7 @@
 #pragma once
 
 #include "resource.h"
+#include "DarkUI.h"
 
 class CFileList;
 class CFileDesc;
@@ -18,6 +19,7 @@ public:
 	BEGIN_MSG_MAP(CBatchCopyDlg)
 		MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
 		MESSAGE_HANDLER(WM_CLOSE, OnClose)
+		DARKUI_DIALOG_MSG_MAP()
 		COMMAND_ID_HANDLER(IDC_CANCEL, OnCancelDialog)
 		COMMAND_ID_HANDLER(IDC_SELECTALL, OnSelectAll)
 		COMMAND_ID_HANDLER(IDC_SELECTNONE, OnSelectNone)
@@ -29,6 +31,7 @@ public:
 	END_MSG_MAP()
 
 	LRESULT OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	DARKUI_DIALOG_HANDLERS()
 	LRESULT OnClose(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnCancelDialog(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnSelectAll(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

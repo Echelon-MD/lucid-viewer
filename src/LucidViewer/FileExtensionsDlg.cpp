@@ -66,6 +66,7 @@ LRESULT CFileExtensionsDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARA
 	FillFileExtensionsList();
 
 	HelpersGUI::FitDialogToTexts(m_hWnd);
+	DarkUI::ApplyToWindow(m_hWnd);
 
 	return TRUE;
 }

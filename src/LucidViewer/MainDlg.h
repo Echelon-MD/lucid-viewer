@@ -79,6 +79,8 @@ public:
 		MESSAGE_HANDLER(WM_NCCALCSIZE, OnNCCalcSize)
 		MESSAGE_HANDLER(WM_NCPAINT, OnNCPaint)
 		MESSAGE_HANDLER(WM_NCACTIVATE, OnNCActivate)
+		MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
+		MESSAGE_HANDLER(0x02E0 /* WM_DPICHANGED */, OnDpiChanged)
 		MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
 		MESSAGE_HANDLER(WM_CONVERSION_FINISHED, OnConversionFinished)
 		MESSAGE_HANDLER(WM_RATING_READ, OnRatingRead)
@@ -136,6 +138,8 @@ public:
 	LRESULT OnNCCalcSize(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnNCPaint(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnNCActivate(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	LRESULT OnSettingChange(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	LRESULT OnDpiChanged(UINT /*uMsg*/, WPARAM wParam, LPARAM lParam, BOOL& /*bHandled*/);
 	LRESULT OnSetCursor(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnConversionFinished(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnRatingRead(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
@@ -197,6 +201,8 @@ public:
 	bool IsToolbarShown();
 	bool IsStatusBarShown();
 	bool IsSidePanelShown();
+	bool IsStartScreenActive();
+	bool IsFolderGridActive();
 	CWindowChrome* GetWindowChrome() { return m_pChrome; }
 	// Before/after comparison: the left part of the image is shown unedited, the split can be dragged
 	bool IsCompareMode() { return m_bCompareMode; }
@@ -475,7 +481,6 @@ private:
 	class CStartScreen* m_pStartScreen;
 	bool m_bStartScreen;  // shown over the open image
 	bool m_bRecordRecent; // the next loaded image is added to the last opened ones
-	bool IsStartScreenActive();
 	// Smooth zoom: the target is found like PerformZoom does, the shown zoom moves to it in a few frames
 	bool AnimateZoom(double dValue, bool bExponent, bool bZoomToMouse, bool bAdjustWindowToImage);
 	void ZoomAnimationStep();
@@ -521,7 +526,6 @@ private:
 	bool m_bPickColor; // the next click copies the color of the pixel
 	// thumbnail grid of the folder with multi selection, NULL when not shown
 	class CFolderGrid* m_pFolderGrid;
-	bool IsFolderGridActive();
 	void ShowFolderGrid(bool bShow);
 	void RefreshFolderGrid();
 	void ShowFolderGridMenu(POINT screenPoint);
@@ -537,9 +541,13 @@ private:
 	// the files are gone from the folder (moved, deleted, renamed): file list, image and grid are updated
 	void AfterFilesChanged();
 	void SearchPhotos();
-	// pinch zoom on touch screens: finger distance and zoom when the gesture started
+	// pinch zoom & two-finger pan on touch screens / touchpads
 	DWORD m_nGestureStartDistance;
 	double m_dGestureStartZoom;
+	CPoint m_ptGesturePanLast;
+	bool m_bGesturePanActive;
+	int m_nWheelNavAccum;
+	DWORD m_dwLastWheelTick;
 	// Moves a file, the current image is left first if it is the moved file. Returns false on error.
 	bool MoveImageFile(const CString& sFrom, const CString& sTo);
 	bool m_bUpdateCheckRunning;

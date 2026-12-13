@@ -199,7 +199,17 @@ CSettingsProvider::CSettingsProvider(void) {
 	m_bShowSidePanel = GetBool(_T("ShowSidePanel"), true);
 	m_bSidePanelCollapsed = GetBool(_T("SidePanelCollapsed"), false);
 	m_nSidePanelWidth = GetInt(_T("SidePanelWidth"), 290, 180, 800);
-	m_bChromeDarkTheme = GetString(_T("ChromeTheme"), _T("dark")).CompareNoCase(_T("light")) != 0;
+	CString sTheme = GetString(_T("ChromeTheme"), _T("dark"));
+	if (sTheme.CompareNoCase(_T("auto")) == 0 || sTheme.CompareNoCase(_T("system")) == 0) {
+		m_eChromeThemeMode = THEME_AUTO;
+	} else if (sTheme.CompareNoCase(_T("light")) == 0) {
+		m_eChromeThemeMode = THEME_LIGHT;
+	} else {
+		m_eChromeThemeMode = THEME_DARK;
+	}
+	m_bUseSystemAccentColor = GetBool(_T("UseSystemAccentColor"), false);
+	m_bCompactToolbar = GetBool(_T("CompactToolbar"), true);
+	m_bClassicUI = GetBool(_T("ClassicUI"), false);
 	m_sConvertCustomPresets = GetString(_T("ConvertCustomPresets"), _T(""));
 	m_sConvertOutputFolder = GetString(_T("ConvertOutputFolder"), _T(""));
 	m_sScreenshotFolder = GetString(_T("ScreenshotFolder"), _T(""));
@@ -573,6 +583,18 @@ void CSettingsProvider::SaveStickyWindowRect(CRect rect) {
 	}
 }
 
+bool CSettingsProvider::ChromeDarkTheme() {
+	if (m_eChromeThemeMode == THEME_DARK) return true;
+	if (m_eChromeThemeMode == THEME_LIGHT) return false;
+	DWORD dwAppsUseLight = 1;
+	DWORD dwSize = sizeof(dwAppsUseLight);
+	if (::RegGetValue(HKEY_CURRENT_USER, _T("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+		_T("AppsUseLightTheme"), RRF_RT_REG_DWORD, NULL, &dwAppsUseLight, &dwSize) == ERROR_SUCCESS) {
+		return dwAppsUseLight == 0;
+	}
+	return true;
+}
+
 void CSettingsProvider::SaveWindowChromeSettings(bool bShowToolbar, bool bShowStatusBar, bool bShowSidePanel, bool bSidePanelCollapsed) {
 	MakeSureUserINIExists();
 
@@ -585,6 +607,37 @@ void CSettingsProvider::SaveWindowChromeSettings(bool bShowToolbar, bool bShowSt
 	m_bSidePanelCollapsed = bSidePanelCollapsed;
 	WriteBool(_T("SidePanelCollapsed"), bSidePanelCollapsed);
 
+	m_bUserINIExists = true;
+}
+
+void CSettingsProvider::SaveSidePanelWidth(int nWidth) {
+	nWidth = max(180, min(800, nWidth));
+	if (nWidth == m_nSidePanelWidth) return;
+	MakeSureUserINIExists();
+	m_nSidePanelWidth = nWidth;
+	WriteInt(_T("SidePanelWidth"), nWidth);
+	m_bUserINIExists = true;
+}
+
+void CSettingsProvider::SaveChromeThemeMode(EChromeThemeMode eMode) {
+	MakeSureUserINIExists();
+	m_eChromeThemeMode = eMode;
+	LPCTSTR sVal = (eMode == THEME_AUTO) ? _T("auto") : (eMode == THEME_LIGHT ? _T("light") : _T("dark"));
+	WriteString(_T("ChromeTheme"), sVal);
+	m_bUserINIExists = true;
+}
+
+void CSettingsProvider::SaveCompactToolbar(bool bCompact) {
+	MakeSureUserINIExists();
+	m_bCompactToolbar = bCompact;
+	WriteBool(_T("CompactToolbar"), bCompact);
+	m_bUserINIExists = true;
+}
+
+void CSettingsProvider::SaveClassicUI(bool bClassic) {
+	MakeSureUserINIExists();
+	m_bClassicUI = bClassic;
+	WriteBool(_T("ClassicUI"), bClassic);
 	m_bUserINIExists = true;
 }
 

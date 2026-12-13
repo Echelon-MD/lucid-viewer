@@ -5,6 +5,7 @@
 
 #include "resource.h"
 #include "ImageProcessingTypes.h"
+#include "DarkUI.h"
 
 // Allows to change image size, i.e. resample the image.
 class CResizeDlg : public CDialogImpl<CResizeDlg>
@@ -14,12 +15,15 @@ public:
 
 	BEGIN_MSG_MAP(CResizeDlg)
 		MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
+		DARKUI_DIALOG_MSG_MAP()
 		COMMAND_ID_HANDLER(IDOK, OnResizeAndClose)
 		COMMAND_ID_HANDLER(IDCANCEL, OnCancel)
 		COMMAND_HANDLER(IDC_RS_ED_PERCENTS, EN_CHANGE, OnPercentChanged)
 		COMMAND_HANDLER(IDC_RS_ED_WIDTH, EN_CHANGE, OnWidthChanged)
 		COMMAND_HANDLER(IDC_RS_ED_HEIGHT, EN_CHANGE, OnHeightChanged)
 	END_MSG_MAP()
+
+	DARKUI_DIALOG_HANDLERS()
 
 	LRESULT OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnResizeAndClose(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

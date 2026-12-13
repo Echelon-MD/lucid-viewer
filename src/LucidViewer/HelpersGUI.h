@@ -26,6 +26,9 @@ namespace HelpersGUI {
 	// Scaling factor to scale from 96 dpi to actual screen DPI, 96 dpi -> 1.0, 120 dpi -> 1.2
 	extern float ScreenScaling;
 
+	// Updates ScreenScaling for Per-Monitor DPI changes and resets cached DPI-scaled fonts
+	void SetScreenScalingForDpi(UINT nDpi);
+
 	// Scales a pixel value given in 96 DPI to screen pixels, taking the screen DPI into account
 	int ScaleToScreen(int value);
 

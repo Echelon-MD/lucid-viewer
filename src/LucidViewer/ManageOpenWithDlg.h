@@ -4,6 +4,7 @@
 #pragma once
 
 #include "resource.h"
+#include "DarkUI.h"
 
 class CUserCommand;
 
@@ -17,6 +18,7 @@ public:
 	BEGIN_MSG_MAP(CManageOpenWithDlg)
 		MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
 		MESSAGE_HANDLER(WM_CLOSE, OnClose)
+		DARKUI_DIALOG_MSG_MAP()
 		COMMAND_ID_HANDLER(IDC_OW_CLOSE, OnCloseDialog)
 		COMMAND_ID_HANDLER(IDC_OW_SHORTCUT_HELP, OnShortcutHelp)
 		COMMAND_ID_HANDLER(IDC_OW_DELETE, OnDeleteEntry)
@@ -29,6 +31,7 @@ public:
 	END_MSG_MAP()
 
 	LRESULT OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	DARKUI_DIALOG_HANDLERS()
 	LRESULT OnClose(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnCloseDialog(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnShortcutHelp(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

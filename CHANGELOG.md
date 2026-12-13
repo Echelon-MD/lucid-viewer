@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.3.0 (2026-12-13)
+
+### New
+- **Modernized Fluent UI & controls (with full Classic UI toggle)**:
+  - Unified Dark and Light Fluent palettes with live Windows theme following (`ChromeTheme=auto|dark|light`), optional
+    Windows system accent color (`UseSystemAccentColor=true`), Windows 11 DWM border tinting and rounded dialog corners,
+    and automatic Windows High Contrast (`SPI_GETHIGHCONTRAST`) support.
+  - **Compact single-row toolbar (`CompactToolbar=true` by default)**: combines the menu into a left `☰` menu button and
+    anchors the Command Palette search pill (`Ctrl+Shift+P`), side panel toggle, and fullscreen button on the right. Switch
+    back to the 2-row classic menu bar or full classic appearance (`ClassicUI=true`) anytime in *View* or *Settings*.
+  - **Upgraded side panel**: draggable splitter to resize width (double-click resets to 290 px), interactive Fluent
+    scrollbar, pill tabs (*Information* | *Edit* | *Draw*), EXIF camera info pills, smooth anti-aliased RGB histogram,
+    one-click tone presets (*Vivid*, *B&W*, *Warm*, *Cool*), Fluent toggle switches, and dual-ring pill sliders with
+    <kbd>Shift</kbd>+wheel fine nudging and click-to-reset modified value badges.
+  - **Status bar & filmstrip**: interactive zoom level pill (`35 % ▾` with quick zoom menu), quick view toggles (filmstrip,
+    folder grid, side panel), and anti-aliased rounded filmstrip cards.
+  - **Modernized fullscreen HUD & crop tool**: frosted translucent dark pill overlays for navigation, image processing,
+    EXIF, tooltips, filename badge, and zoom navigator; upgraded crop tool with dimmed outside mask, 3×3 rule-of-thirds
+    grid, accent L-bracket corners, circular midpoint handles, and live `W × H px` badge.
+  - **Unified theming across all dialogs**: *About*, *Batch copy*, *Crop size*, *Similar photos* (with reclaimable MB
+    summary), *Export* (with Fluent quality slider), *File associations*, *Help*, *Manage Open With*, *Resize*, and
+    annotation dialogs (*Add text*, *Signature*) now follow the active Dark/Light theme.
+  - **Folder Grid, Start Screen & Screenshot polish**: Folder Grid gains a pinned top bar (`S`/`M`/`L` tile sizes, Select
+    all, Close), format badges (`RAW`, `HEIC`, `PNG`, `WEBP`, `AVIF`, `JXL`, `GIF`), and a floating multi-selection action
+    bar (*Compare*, *PDF*, *Rename*, *Delete*, *Clear*); Start Screen adds quick-access folder pills (*Pictures*,
+    *Screenshots*, *Downloads*); Screenshot tool remembers color/width across sessions (HKCU), supports <kbd>Shift</kbd>
+    1:1 square region selection, and shows Fluent accent toast cards.
+  - **Per-Monitor V2 DPI & touch/touchpad input**: crisp live scaling across multi-DPI monitors (`WM_DPICHANGED`),
+    fractional Precision Touchpad wheel accumulation, and two-finger pan/pinch-zoom gestures (`GID_PAN`, `GID_ZOOM`).
+
+### Performance & Fixes
+- **Start Screen & thumbnail memory optimization**: replaced unbounded thumbnail map and detached threads with a bounded
+  O(1) LRU cache (`120` cards), visible-first lazy loading, clean joinable workers, and `ShellThumbnails` high-quality
+  downscaling for oversized Windows Shell bitmaps — cutting Start Screen RAM from ~274 MB WS / 249 MB Private down to
+  **~38 MB WS / 11 MB Private** (−86% WS, −95% Private) and startup CPU by 73% on large pinned collections.
+- **Smoother UI rendering & faster startup**: added persistent offscreen bitmap buffers (`CCachedSurface`) and cached
+  GDI+ fonts in `WindowChrome`, `StartScreen`, and `FolderGrid`; selective chrome surface repaints (`PaintParts`), cached
+  toolbar layout measurement, coalesced frame-only filmstrip redraws (no redundant client image repaints), lazy
+  `CStartScreen` creation when opening photos directly, and skipped redundant chrome repaints during scrolling and
+  image panning (−28% 4K photo startup CPU).
+- **GDI+/GDI scoping fix**: separated all `Gdiplus::Graphics` lifetimes from raw GDI `StretchBlt`/`DrawText` calls across
+  `WindowChrome`, `MainDlg`, `Tooltip`, `GUIControls`, `CropCtl`, `ScreenCapture`, and `DarkUI`, and moved filmstrip
+  scroll arrows outside the thumbnail clip rect.
+
 ## 1.2.0 (2026-12-13)
 
 ### New

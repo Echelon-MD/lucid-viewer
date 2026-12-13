@@ -3,6 +3,8 @@
 #include "SettingsProvider.h"
 #include "Helpers.h"
 #include "NLS.h"
+#include "DarkUI.h"
+#include "UIGraphics.h"
 #include "CoreUtils.h"
 #include <gdiplus.h>
 #include <math.h>
@@ -564,6 +566,10 @@ struct CTextInput {
 };
 
 static LRESULT CALLBACK TextInputWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+	LRESULT lDarkRes = 0;
+	if (DarkUI::HandleWndProcMessage(hWnd, nMsg, wParam, lParam, lDarkRes)) {
+		return lDarkRes;
+	}
 	CTextInput* pInput = (CTextInput*)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
 	if (nMsg == WM_NCCREATE) {
 		::SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCT*)lParam)->lpCreateParams);
@@ -613,6 +619,7 @@ bool CAnnotations::AskForText(HWND hParent, LPCTSTR sTitle, LPCTSTR sOK, LPCTSTR
 	::SendMessage(input.Edit, WM_SETFONT, (WPARAM)hFont, FALSE);
 	::SendMessage(hOK, WM_SETFONT, (WPARAM)hFont, FALSE);
 	::SendMessage(hCancel, WM_SETFONT, (WPARAM)hFont, FALSE);
+	DarkUI::ApplyToWindow(hWnd);
 	::EnableWindow(hParent, FALSE);
 	::ShowWindow(hWnd, SW_SHOWNORMAL);
 	::SetFocus(input.Edit);
@@ -714,6 +721,10 @@ struct CSignaturePad {
 static const int ID_SIGNATURE_CLEAR = 101;
 
 static LRESULT CALLBACK SignatureWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+	LRESULT lDarkRes = 0;
+	if (DarkUI::HandleWndProcMessage(hWnd, nMsg, wParam, lParam, lDarkRes, false)) {
+		return lDarkRes;
+	}
 	CSignaturePad* pPad = (CSignaturePad*)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
 	switch (nMsg) {
 		case WM_CREATE:
@@ -728,8 +739,12 @@ static LRESULT CALLBACK SignatureWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LP
 				HDC hMemDC = ::CreateCompatibleDC(hDC);
 				HBITMAP hBitmap = ::CreateCompatibleBitmap(hDC, client.Width(), client.Height());
 				HGDIOBJ hOld = ::SelectObject(hMemDC, hBitmap);
-				::FillRect(hMemDC, &client, ::GetSysColorBrush(COLOR_BTNFACE));
-				::FillRect(hMemDC, &pPad->Canvas, (HBRUSH)::GetStockObject(WHITE_BRUSH));
+				::FillRect(hMemDC, &client, DarkUI::Brush(DarkUI::Colors().Window));
+				{
+					Gdiplus::Graphics gCard(hMemDC);
+					gCard.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+					UIGraphics::FillRoundRect(gCard, pPad->Canvas, RGB(255, 255, 255), 8.0f, DarkUI::Colors().BorderStrong, 1.0f);
+				}
 				// signature line
 				HPEN hPen = ::CreatePen(PS_DOT, 1, RGB(160, 160, 160));
 				HGDIOBJ hOldPen = ::SelectObject(hMemDC, hPen);
@@ -849,6 +864,7 @@ bool CAnnotations::DrawSignature(HWND hParent) {
 	HWND hCancel = ::CreateWindow(_T("BUTTON"), CNLS::GetString(_T("Cancel")), WS_CHILD | WS_VISIBLE | WS_TABSTOP,
 		nWidth - S(12) - nButton, nButtonY, nButton, S(30), hWnd, (HMENU)IDCANCEL, hInstance, NULL);
 	for (HWND hControl : { hHint, hClear, hSave, hCancel }) ::SendMessage(hControl, WM_SETFONT, (WPARAM)hFont, FALSE);
+	DarkUI::ApplyToWindow(hWnd);
 	::EnableWindow(hParent, FALSE);
 	::ShowWindow(hWnd, SW_SHOWNORMAL);
 	MSG msg;

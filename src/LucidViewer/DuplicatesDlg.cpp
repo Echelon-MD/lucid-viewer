@@ -7,6 +7,7 @@
 #include "HelpersGUI.h"
 #include "NLS.h"
 #include "Share.h"
+#include "DarkUI.h"
 #include <process.h>
 #include <bitset>
 
@@ -114,6 +115,7 @@ void CDuplicatesDlg::DoModal() {
 		return;
 	}
 	CreateControls();
+	DarkUI::ApplyToWindow(m_hWnd);
 	::ShowWindow(m_hWnd, SW_SHOWNORMAL);
 	m_hThread = (HANDLE)_beginthreadex(NULL, 0, ScanThread, this, 0, NULL);
 	MSG msg;
@@ -219,7 +221,32 @@ void CDuplicatesDlg::ShowResult() {
 	if (nGroups == 0) {
 		sStatus.Format(CNLS::GetString(_T("No similar photos found in %d files.")), (int)m_files.size());
 	} else {
+		int nSmallerCount = 0;
+		__int64 nSavingsBytes = 0;
+		for (const std::vector<size_t>& members : m_groups) {
+			__int64 nMaxSize = -2;
+			size_t nKeep = SIZE_MAX;
+			int nActive = 0;
+			for (size_t nFile : members) {
+				if (nFile < m_deleted.size() && !m_deleted[nFile]) {
+					nActive++;
+					if (m_fileSizes[nFile] > nMaxSize) { nMaxSize = m_fileSizes[nFile]; nKeep = nFile; }
+				}
+			}
+			if (nActive < 2) continue;
+			for (size_t nFile : members) {
+				if (nFile < m_deleted.size() && !m_deleted[nFile] && nFile != nKeep) {
+					nSmallerCount++;
+					if (m_fileSizes[nFile] > 0) nSavingsBytes += m_fileSizes[nFile];
+				}
+			}
+		}
 		sStatus.Format(CNLS::GetString(_T("%d groups of similar photos found in %d files.")), nGroups, (int)m_files.size());
+		if (nSmallerCount > 0 && nSavingsBytes > 0) {
+			CString sExtra;
+			sExtra.Format(_T("  \x00B7  %.1f MB"), nSavingsBytes / (1024.0 * 1024.0));
+			sStatus += sExtra;
+		}
 	}
 	::SetWindowText(m_hStatus, sStatus);
 }
@@ -278,6 +305,10 @@ CString CDuplicatesDlg::GetSelectedFile() {
 }
 
 LRESULT CALLBACK CDuplicatesDlg::WndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+	LRESULT lDarkRes = 0;
+	if (DarkUI::HandleWndProcMessage(hWnd, nMsg, wParam, lParam, lDarkRes)) {
+		return lDarkRes;
+	}
 	CDuplicatesDlg* pThis = (CDuplicatesDlg*)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
 	switch (nMsg) {
 		case WM_NCCREATE:

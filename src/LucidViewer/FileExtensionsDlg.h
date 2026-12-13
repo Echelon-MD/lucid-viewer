@@ -4,6 +4,7 @@
 #pragma once
 
 #include "resource.h"
+#include "DarkUI.h"
 
 class CFileExtensionsRegistry;
 
@@ -18,6 +19,7 @@ public:
 	BEGIN_MSG_MAP(CFileExtensionsDlg)
 		MESSAGE_HANDLER(WM_INITDIALOG, OnInitDialog)
 		MESSAGE_HANDLER(WM_CLOSE, OnClose)
+		DARKUI_DIALOG_MSG_MAP()
 		COMMAND_ID_HANDLER(IDC_FE_OK, OnOK)
 		COMMAND_ID_HANDLER(IDC_FE_CANCEL, OnCancelDialog)
 		NOTIFY_HANDLER(IDC_LIST_FILES, LVN_ITEMCHANGED, OnListViewItemChanged)
@@ -25,6 +27,7 @@ public:
 	END_MSG_MAP()
 
 	LRESULT OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
+	DARKUI_DIALOG_HANDLERS()
 	LRESULT OnClose(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/);
 	LRESULT OnOK(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);
 	LRESULT OnCancelDialog(WORD /*wNotifyCode*/, WORD wID, HWND /*hWndCtl*/, BOOL& /*bHandled*/);

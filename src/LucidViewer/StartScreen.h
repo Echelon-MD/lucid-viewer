@@ -2,6 +2,8 @@
 
 #include <vector>
 #include <memory>
+#include <thread>
+#include "UIGraphics.h"
 
 // Start screen (gallery) shown when no image is open: the last opened photos in a row, the screenshots in a row
 // (if the screenshot history is on) and below the photos the user pinned. The lists are stored as text files in the
@@ -30,6 +32,7 @@ public:
 
 	// Reads the lists again and loads the missing thumbnails in the background
 	void Reload();
+	void SetDpi(int nDpi);
 	// Shortcut shown in the hint for pinning (key map)
 	void SetPinShortcut(LPCTSTR sShortcut) { m_sPinShortcut = sShortcut; }
 
@@ -49,7 +52,7 @@ public:
 	bool IsOverItem(int nX, int nY);
 
 private:
-	enum EHitKind { HIT_NONE, HIT_BUTTON, HIT_CLEAR_RECENT, HIT_RECENT, HIT_ADD_PINNED, HIT_PINNED, HIT_UNPIN, HIT_ROW,
+	enum EHitKind { HIT_NONE, HIT_BUTTON, HIT_QUICK_FOLDER, HIT_CLEAR_RECENT, HIT_RECENT, HIT_ADD_PINNED, HIT_PINNED, HIT_UNPIN, HIT_ROW,
 		HIT_SHOT, HIT_SHOT_FOLDER, HIT_ROW_PREV, HIT_ROW_NEXT, HIT_VBAR, HIT_ROW_BAR };
 	enum { ROW_RECENT = 0, ROW_SHOTS = 1, ROW_COUNT = 2 };
 	struct CHit {
@@ -58,10 +61,12 @@ private:
 		int Index;
 	};
 	struct CThumbnails;
+	struct CFonts;
 
 	HWND m_hWnd;
 	int m_nDpi;
 	std::vector<CString> m_recent, m_pinned, m_shots;
+	std::vector<std::pair<CString, CString>> m_quickFolders; // label, full folder path
 	std::vector<__int64> m_recentTimes, m_shotTimes; // FILETIME of opening or writing, 0 if unknown
 	CString m_sPinShortcut;
 	std::vector<CHit> m_hits;
@@ -81,10 +86,15 @@ private:
 	bool AnimationStep();
 	static void CALLBACK AnimationTimer(HWND, UINT, UINT_PTR, DWORD);
 	CRect m_clientRect;
+	UIGraphics::CCachedSurface m_surface;
+	std::unique_ptr<CFonts> m_pFonts;
 	std::shared_ptr<CThumbnails> m_pThumbnails;
+	std::vector<std::thread> m_workers;
 
 	int S(int n) const { return ::MulDiv(n, m_nDpi, 96); }
 	const CHit* HitTest(int nX, int nY) const;
+	static void ThumbnailWorker(std::shared_ptr<CThumbnails> pThumbnails);
+	void RequestThumbnails(const std::vector<CString>& paths);
 	void LoadThumbnails();
 	void AddPinnedWithDialog();
 	bool ScrollRow(int nRow, int nPixels);

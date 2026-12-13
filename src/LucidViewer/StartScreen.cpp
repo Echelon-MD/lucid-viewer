@@ -3,6 +3,7 @@
 #include "SettingsProvider.h"
 #include "NLS.h"
 #include "DarkUI.h"
+#include "CoreUtils.h"
 #include "ScreenCapture.h"
 #include "ShellThumbnails.h"
 #include <gdiplus.h>
@@ -11,7 +12,9 @@
 #include <shlwapi.h>
 #include <map>
 #include <set>
+#include <deque>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 #include <atomic>
 #include <algorithm>
@@ -158,68 +161,81 @@ static void ReadScreenshots(std::vector<CString>& files, std::vector<__int64>& t
 }
 
 ///////////////////////////////////////////////////////////////////////////////////
-// Thumbnails, loaded by the shell (thumbnail cache, also HEIC and RAW) in a background thread
+// Thumbnails, loaded on demand for visible cards in bounded LRU cache by joinable workers
 ///////////////////////////////////////////////////////////////////////////////////
+
+static const size_t MAX_START_THUMBNAILS = 120;
+static const int START_THUMB_SIZE_96 = 240;
 
 struct CStartScreen::CThumbnails {
 	std::mutex Lock;
-	std::map<CString, std::shared_ptr<Bitmap>> Images; // NULL: no thumbnail
+	std::condition_variable Wake;
+	std::deque<CString> Queue;
 	std::set<CString> Loading;
+	CoreUtils::CLruCache<CString, std::shared_ptr<Bitmap>> Images; // NULL: no thumbnail
 	std::atomic<bool> Cancel;
-	CThumbnails() : Cancel(false) {}
+	HWND Window;
+	int Size;
+	CThumbnails() : Images(MAX_START_THUMBNAILS), Cancel(false), Window(NULL), Size(START_THUMB_SIZE_96) {}
 };
 
-static std::shared_ptr<Bitmap> GetThumbnail(const CString& sPath, int nSize, bool bCacheOnly) {
-	return ShellThumbnails::LoadThumbnail(sPath, nSize, bCacheOnly);
+void CStartScreen::ThumbnailWorker(std::shared_ptr<CThumbnails> pThumbnails) {
+	HRESULT hr = ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	for (;;) {
+		CString sPath;
+		int nSize;
+		{
+			std::unique_lock<std::mutex> lock(pThumbnails->Lock);
+			pThumbnails->Wake.wait(lock, [&]() { return pThumbnails->Cancel || !pThumbnails->Queue.empty(); });
+			if (pThumbnails->Cancel) break;
+			sPath = pThumbnails->Queue.front();
+			pThumbnails->Queue.pop_front();
+			if (pThumbnails->Images.Contains(sPath) || pThumbnails->Loading.count(sPath) != 0) continue;
+			pThumbnails->Loading.insert(sPath);
+			nSize = pThumbnails->Size;
+		}
+		std::shared_ptr<Bitmap> pBitmap = ShellThumbnails::LoadThumbnail(sPath, nSize, false);
+		HWND hWnd = NULL;
+		{
+			std::lock_guard<std::mutex> lock(pThumbnails->Lock);
+			pThumbnails->Loading.erase(sPath);
+			if (pThumbnails->Cancel) break;
+			pThumbnails->Images.Put(sPath, pBitmap);
+			hWnd = pThumbnails->Window;
+		}
+		if (hWnd != NULL) ::InvalidateRect(hWnd, NULL, FALSE);
+	}
+	if (SUCCEEDED(hr)) ::CoUninitialize();
+}
+
+void CStartScreen::RequestThumbnails(const std::vector<CString>& paths) {
+	if (paths.empty()) return;
+	{
+		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+		m_pThumbnails->Queue.clear();
+		for (const CString& sPath : paths) {
+			if (!m_pThumbnails->Images.Contains(sPath) && m_pThumbnails->Loading.count(sPath) == 0) {
+				m_pThumbnails->Queue.push_back(sPath);
+			}
+		}
+		if (m_pThumbnails->Queue.empty()) return;
+	}
+	m_pThumbnails->Wake.notify_all();
 }
 
 void CStartScreen::LoadThumbnails() {
-	std::shared_ptr<std::vector<CString>> pPaths = std::make_shared<std::vector<CString>>();
-	{
-		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
-		for (const std::vector<CString>* pList : { &m_recent, &m_shots, &m_pinned }) {
-			for (const CString& sPath : *pList) {
-				if (m_pThumbnails->Images.count(sPath) == 0 && m_pThumbnails->Loading.count(sPath) == 0) {
-					m_pThumbnails->Loading.insert(sPath);
-					pPaths->push_back(sPath);
-				}
-			}
+	// Seed only the first visible cards so startup stays fast and RAM stays lean even with 400+ pinned items.
+	// Remaining cards are requested lazily as the user scrolls in Paint().
+	std::vector<CString> initial;
+	auto AddUpTo = [&](const std::vector<CString>& list, size_t nLimit) {
+		for (size_t i = 0; i < list.size() && i < nLimit; i++) {
+			initial.push_back(list[i]);
 		}
-	}
-	if (pPaths->empty()) return;
-	std::shared_ptr<CThumbnails> pThumbnails = m_pThumbnails;
-	HWND hWnd = m_hWnd;
-	int nSize = S(320);
-	// first all thumbnails from the thumbnail cache of Windows (fast), then the missing ones are made, by several threads
-	std::shared_ptr<std::atomic<int>> pNextCached = std::make_shared<std::atomic<int>>(0);
-	std::shared_ptr<std::atomic<int>> pNextMade = std::make_shared<std::atomic<int>>(0);
-	unsigned nThreads = max(1u, min(4u, std::thread::hardware_concurrency()));
-	for (unsigned t = 0; t < nThreads; t++) {
-		std::thread([pThumbnails, pPaths, pNextCached, pNextMade, hWnd, nSize]() {
-			HRESULT hr = ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-			for (int nPass = 0; nPass < 2; nPass++) {
-				std::atomic<int>& next = nPass == 0 ? *pNextCached : *pNextMade;
-				for (int i = next++; i < (int)pPaths->size(); i = next++) {
-					if (pThumbnails->Cancel) break;
-					const CString& sPath = (*pPaths)[i];
-					if (nPass == 1) {
-						std::lock_guard<std::mutex> lock(pThumbnails->Lock);
-						if (pThumbnails->Loading.count(sPath) == 0) continue; // found in the cache
-					}
-					std::shared_ptr<Bitmap> pBitmap = GetThumbnail(sPath, nSize, nPass == 0);
-					if (nPass == 0 && !pBitmap) continue;
-					{
-						std::lock_guard<std::mutex> lock(pThumbnails->Lock);
-						if (pThumbnails->Cancel) break; // start screen closed, nothing is kept
-						pThumbnails->Images[sPath] = pBitmap;
-						pThumbnails->Loading.erase(sPath);
-					}
-					if (hWnd != NULL) ::InvalidateRect(hWnd, NULL, FALSE);
-				}
-			}
-			if (SUCCEEDED(hr)) ::CoUninitialize();
-		}).detach();
-	}
+	};
+	AddUpTo(m_recent, 10);
+	AddUpTo(m_shots, 10);
+	AddUpTo(m_pinned, 16);
+	RequestThumbnails(initial);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////
@@ -234,18 +250,74 @@ CStartScreen::CStartScreen(HWND hWnd) : m_hWnd(hWnd), m_eHoverKind(HIT_NONE), m_
 	m_nDpi = ::GetDeviceCaps(hDC, LOGPIXELSX);
 	::ReleaseDC(NULL, hDC);
 	m_pThumbnails = std::make_shared<CThumbnails>();
+	m_pThumbnails->Window = hWnd;
+	m_pThumbnails->Size = S(START_THUMB_SIZE_96);
+	unsigned nThreads = max(1u, min(3u, std::thread::hardware_concurrency()));
+	for (unsigned i = 0; i < nThreads; i++) {
+		m_workers.emplace_back(ThumbnailWorker, m_pThumbnails);
+	}
+}
+
+struct CStartScreen::CFonts {
+	int Dpi;
+	FontFamily Family;
+	FontFamily Semibold;
+	std::unique_ptr<FontFamily> Icons;
+	Font TitleFont, SectionFont, TextFont, ButtonFont, PrimaryFont, SmallFont, HintFont, IconFont, SmallIconFont, BigIconFont, AddIconFont;
+
+	explicit CFonts(int nDpi)
+		: Dpi(nDpi), Family(L"Segoe UI"), Semibold(L"Segoe UI Semibold"),
+		  Icons(new FontFamily(L"Segoe Fluent Icons")),
+		  TitleFont(&Semibold, (REAL)::MulDiv(28, nDpi, 96), FontStyleRegular, UnitPixel),
+		  SectionFont(&Semibold, (REAL)::MulDiv(18, nDpi, 96), FontStyleRegular, UnitPixel),
+		  TextFont(&Family, (REAL)::MulDiv(14, nDpi, 96), FontStyleRegular, UnitPixel),
+		  ButtonFont(&Family, (REAL)::MulDiv(14, nDpi, 96), FontStyleRegular, UnitPixel),
+		  PrimaryFont(&Semibold, (REAL)::MulDiv(14, nDpi, 96), FontStyleRegular, UnitPixel),
+		  SmallFont(&Family, (REAL)::MulDiv(12, nDpi, 96), FontStyleRegular, UnitPixel),
+		  HintFont(&Family, (REAL)::MulDiv(13, nDpi, 96), FontStyleRegular, UnitPixel),
+		  IconFont(ResolveIcons(), (REAL)::MulDiv(16, nDpi, 96), FontStyleRegular, UnitPixel),
+		  SmallIconFont(Icons.get(), (REAL)::MulDiv(13, nDpi, 96), FontStyleRegular, UnitPixel),
+		  BigIconFont(Icons.get(), (REAL)::MulDiv(40, nDpi, 96), FontStyleRegular, UnitPixel),
+		  AddIconFont(Icons.get(), (REAL)::MulDiv(24, nDpi, 96), FontStyleRegular, UnitPixel) {}
+
+	FontFamily* ResolveIcons() {
+		if (Icons->GetLastStatus() != Ok) Icons.reset(new FontFamily(L"Segoe MDL2 Assets"));
+		return Icons.get();
+	}
+};
+
+void CStartScreen::SetDpi(int nDpi) {
+	if (nDpi > 0 && nDpi != m_nDpi) {
+		m_nDpi = nDpi;
+		m_pFonts.reset();
+		m_surface.Release();
+		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+		m_pThumbnails->Size = S(START_THUMB_SIZE_96);
+	}
 }
 
 static CStartScreen* s_pAnimating = NULL;
 static UINT_PTR s_nAnimationTimer = 0;
 
 CStartScreen::~CStartScreen() {
-	m_pThumbnails->Cancel = true;
 	{
-		// the GDI+ bitmaps are released here and not by a loading thread that may end after GDI+ was shut down
 		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
-		m_pThumbnails->Images.clear();
+		m_pThumbnails->Cancel = true;
+		m_pThumbnails->Window = NULL;
+		m_pThumbnails->Queue.clear();
 	}
+	m_pThumbnails->Wake.notify_all();
+	for (std::thread& worker : m_workers) {
+		if (worker.joinable()) worker.join();
+	}
+	m_workers.clear();
+	{
+		// all workers have exited: GDI+ bitmaps are guaranteed to be released before GdiplusShutdown
+		std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+		m_pThumbnails->Images.Clear();
+	}
+	m_pFonts.reset();
+	m_surface.Release();
 	if (s_pAnimating == this) {
 		::KillTimer(NULL, s_nAnimationTimer);
 		s_pAnimating = NULL;
@@ -334,6 +406,26 @@ void CStartScreen::Reload() {
 	}
 	for (const CString& sPath : s_bTestLists ? s_testPinned : ReadLines(_T("StartPinned.txt"))) {
 		if (::GetFileAttributes(sPath) != INVALID_FILE_ATTRIBUTES) m_pinned.push_back(sPath);
+	}
+	// Quick access photo folders (Pictures, Screenshots, Downloads)
+	m_quickFolders.clear();
+	auto AddQuickFolder = [&](LPCTSTR sLabel, const CString& sPath) {
+		if (!sPath.IsEmpty() && ::GetFileAttributes(sPath) != INVALID_FILE_ATTRIBUTES) {
+			for (const auto& existing : m_quickFolders) {
+				if (existing.second.CompareNoCase(sPath) == 0) return;
+			}
+			m_quickFolders.push_back(std::make_pair(CString(CNLS::GetString(sLabel)), sPath));
+		}
+	};
+	TCHAR szPath[MAX_PATH] = { 0 };
+	if (SUCCEEDED(::SHGetFolderPath(NULL, CSIDL_MYPICTURES, NULL, SHGFP_TYPE_CURRENT, szPath))) {
+		AddQuickFolder(_T("Pictures"), CString(szPath));
+	}
+	AddQuickFolder(_T("Screenshots"), ScreenCapture::GetScreenshotFolder());
+	PWSTR pDownloads = NULL;
+	if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_Downloads, 0, NULL, &pDownloads)) && pDownloads != NULL) {
+		AddQuickFolder(_T("Downloads"), CString(pDownloads));
+		::CoTaskMemFree(pDownloads);
 	}
 	m_nScroll = m_nScrollTarget = 0;
 	for (int i = 0; i < ROW_COUNT; i++) m_nRowScroll[i] = m_nRowTarget[i] = 0;
@@ -440,20 +532,16 @@ static CString FolderName(const CString& sPath) {
 	return nSlash >= 0 ? sFolder.Mid(nSlash + 1) : sFolder;
 }
 
-static std::unique_ptr<FontFamily> CreateIconFamily() {
-	std::unique_ptr<FontFamily> pFamily(new FontFamily(L"Segoe Fluent Icons"));
-	if (pFamily->GetLastStatus() != Ok) pFamily.reset(new FontFamily(L"Segoe MDL2 Assets"));
-	return pFamily;
-}
-
 void CStartScreen::Paint(HDC hDC, const CRect& clientRect) {
 	m_clientRect = clientRect;
 	m_hits.clear();
 	int nW = clientRect.Width(), nH = clientRect.Height();
 	if (nW <= 0 || nH <= 0) return;
-	HDC hMemDC = ::CreateCompatibleDC(hDC);
-	HBITMAP hBitmap = ::CreateCompatibleBitmap(hDC, nW, nH);
-	HGDIOBJ hOldBitmap = ::SelectObject(hMemDC, hBitmap);
+	HDC hMemDC = m_surface.Prepare(hDC, nW, nH);
+	if (hMemDC == NULL) return;
+	if (!m_pFonts || m_pFonts->Dpi != m_nDpi) {
+		m_pFonts.reset(new CFonts(m_nDpi));
+	}
 	{
 		Graphics g(hMemDC);
 		g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -463,18 +551,16 @@ void CStartScreen::Paint(HDC hDC, const CRect& clientRect) {
 		const DarkUI::CPalette& colors = DarkUI::Colors();
 		g.Clear(ToColor(colors.Window));
 
-		FontFamily family(L"Segoe UI"), semibold(L"Segoe UI Semibold");
-		std::unique_ptr<FontFamily> pIcons = CreateIconFamily();
-		Font titleFont(&semibold, (REAL)S(28), FontStyleRegular, UnitPixel);
-		Font sectionFont(&semibold, (REAL)S(18), FontStyleRegular, UnitPixel);
-		Font textFont(&family, (REAL)S(14), FontStyleRegular, UnitPixel);
-		Font buttonFont(&family, (REAL)S(14), FontStyleRegular, UnitPixel);
-		Font primaryFont(&semibold, (REAL)S(14), FontStyleRegular, UnitPixel);
-		Font smallFont(&family, (REAL)S(12), FontStyleRegular, UnitPixel);
-		Font hintFont(&family, (REAL)S(13), FontStyleRegular, UnitPixel);
-		Font iconFont(pIcons.get(), (REAL)S(16), FontStyleRegular, UnitPixel);
-		Font bigIconFont(pIcons.get(), (REAL)S(40), FontStyleRegular, UnitPixel);
-		Font addIconFont(pIcons.get(), (REAL)S(24), FontStyleRegular, UnitPixel);
+		const Font& titleFont = m_pFonts->TitleFont;
+		const Font& sectionFont = m_pFonts->SectionFont;
+		const Font& textFont = m_pFonts->TextFont;
+		const Font& buttonFont = m_pFonts->ButtonFont;
+		const Font& primaryFont = m_pFonts->PrimaryFont;
+		const Font& smallFont = m_pFonts->SmallFont;
+		const Font& hintFont = m_pFonts->HintFont;
+		const Font& iconFont = m_pFonts->IconFont;
+		const Font& bigIconFont = m_pFonts->BigIconFont;
+		const Font& addIconFont = m_pFonts->AddIconFont;
 
 		int nMaxWidth = S(1360);
 		int nContentWidth = min(nW, nMaxWidth);
@@ -524,9 +610,39 @@ void CStartScreen::Paint(HDC hDC, const CRect& clientRect) {
 			AddHit(rect, HIT_BUTTON, i);
 			fButtonX += buttonWidths[i] + S(8);
 		}
-		y += (bButtonsBelow ? S(80) + S(40) : S(72)) + S(36);
+		y += (bButtonsBelow ? S(80) + S(40) : S(72)) + S(18);
+
+		// Quick access folder pills (Pictures, Screenshots, Downloads)
+		if (!m_quickFolders.empty()) {
+			const Font& smallIconFont = m_pFonts->SmallIconFont;
+			float fChipX = x0;
+			float fChipH = (REAL)S(30);
+			for (int i = 0; i < (int)m_quickFolders.size(); i++) {
+				float fChipW = TextWidth(g, m_quickFolders[i].first, smallFont) + S(42);
+				if (fChipX > x0 && fChipX + fChipW > x0 + fWidth) {
+					fChipX = x0;
+					y += fChipH + S(8);
+				}
+				RectF chipRc(fChipX, y, fChipW, fChipH);
+				bool bHover = IsHover(HIT_QUICK_FOLDER, i);
+				FillRound(g, chipRc, fChipH * 0.5f, bHover ? colors.ControlHot : colors.Surface);
+				DrawRound(g, chipRc, fChipH * 0.5f, bHover ? colors.BorderStrong : colors.Border, 1.0f);
+				PaintText(g, L"\xE8B7", smallIconFont, colors.Accent, RectF(chipRc.X + S(12), chipRc.Y, (REAL)S(16), chipRc.Height), StringAlignmentNear, StringAlignmentCenter);
+				PaintText(g, m_quickFolders[i].first, smallFont, colors.Text, RectF(chipRc.X + S(32), chipRc.Y, chipRc.Width - S(38), chipRc.Height), StringAlignmentNear, StringAlignmentCenter);
+				AddHit(chipRc, HIT_QUICK_FOLDER, i);
+				fChipX += fChipW + S(8);
+			}
+			y += fChipH + S(20);
+		} else {
+			y += S(18);
+		}
 
 		// ---- rows of photos (the last opened ones, the screenshots), scrolled with the wheel, the arrow buttons and keys
+		std::vector<CString> missingThumbs;
+		std::set<CString> missingSet;
+		auto QueueMissing = [&](const CString& sPath) {
+			if (missingSet.insert(sPath).second) missingThumbs.push_back(sPath);
+		};
 		auto PaintRow = [&](int nRow, const std::vector<CString>& files, const std::vector<__int64>& times, EHitKind eCardKind, bool bFolderMeta) {
 			float fCardWidth = (REAL)S(232), fThumbHeight = (REAL)S(156), fGap = (REAL)S(16);
 			float fRowHeight = fThumbHeight + S(8) + S(20) + S(18);
@@ -538,17 +654,30 @@ void CStartScreen::Paint(HDC hDC, const CRect& clientRect) {
 			m_rowTrack[nRow] = m_rowThumb[nRow] = CRect(0, 0, 0, 0);
 			int nScrollX = m_nRowScroll[nRow];
 			AddHit(RectF(x0, y, fWidth, fRowHeight), HIT_ROW, nRow);
+			bool bRowInView = (y + fRowHeight >= -fRowHeight && y <= nH + fRowHeight);
 			GraphicsState state = g.Save();
 			g.SetClip(RectF(x0 - S(2), y - S(2), fWidth + S(4), fRowHeight + S(4)), CombineModeIntersect);
+			float fPrefetchMargin = (fCardWidth + fGap) * 2.0f;
 			for (int i = 0; i < (int)files.size(); i++) {
 				float fX = x0 + i * (fCardWidth + fGap) - nScrollX;
-				if (fX + fCardWidth < x0 || fX > x0 + fWidth) continue;
+				bool bVisible = (fX + fCardWidth >= x0 && fX <= x0 + fWidth);
+				if (!bVisible) {
+					if (bRowInView && fX + fCardWidth >= x0 - fPrefetchMargin && fX <= x0 + fWidth + fPrefetchMargin) {
+						std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+						if (!m_pThumbnails->Images.Contains(files[i])) QueueMissing(files[i]);
+					}
+					continue;
+				}
 				RectF thumbRect(fX, y, fCardWidth, fThumbHeight);
 				std::shared_ptr<Bitmap> pBitmap;
-				{
+				if (bRowInView) {
 					std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
-					auto it = m_pThumbnails->Images.find(files[i]);
-					if (it != m_pThumbnails->Images.end()) pBitmap = it->second;
+					auto* pCached = m_pThumbnails->Images.Get(files[i]);
+					if (pCached != nullptr) {
+						pBitmap = *pCached;
+					} else {
+						QueueMissing(files[i]);
+					}
 				}
 				FillRound(g, thumbRect, (REAL)S(8), colors.Control);
 				if (pBitmap) {
@@ -653,14 +782,25 @@ void CStartScreen::Paint(HDC hDC, const CRect& clientRect) {
 			AddHit(addRect, HIT_ADD_PINNED, 0);
 		}
 		int nCells = 1 + (int)m_pinned.size();
+		float fPrefetchY = fTile + fGap;
 		for (int i = 0; i < (int)m_pinned.size(); i++) {
 			RectF rect = CellRect(i + 1);
-			if (rect.Y > nH || rect.Y + rect.Height < 0) continue;
+			if (rect.Y > nH || rect.Y + rect.Height < 0) {
+				if (rect.Y <= nH + fPrefetchY && rect.Y + rect.Height >= -fPrefetchY) {
+					std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
+					if (!m_pThumbnails->Images.Contains(m_pinned[i])) QueueMissing(m_pinned[i]);
+				}
+				continue;
+			}
 			std::shared_ptr<Bitmap> pBitmap;
 			{
 				std::lock_guard<std::mutex> lock(m_pThumbnails->Lock);
-				auto it = m_pThumbnails->Images.find(m_pinned[i]);
-				if (it != m_pThumbnails->Images.end()) pBitmap = it->second;
+				auto* pCached = m_pThumbnails->Images.Get(m_pinned[i]);
+				if (pCached != nullptr) {
+					pBitmap = *pCached;
+				} else {
+					QueueMissing(m_pinned[i]);
+				}
 			}
 			FillRound(g, rect, (REAL)S(8), colors.Control);
 			if (pBitmap) {
@@ -722,11 +862,11 @@ void CStartScreen::Paint(HDC hDC, const CRect& clientRect) {
 			m_vTrack = m_hits.back().Rect;
 			m_vThumb = CRect(m_vTrack.left, (int)fPos + clientRect.top, m_vTrack.right, (int)(fPos + fThumb) + clientRect.top);
 		}
+		if (!missingThumbs.empty()) {
+			RequestThumbnails(missingThumbs);
+		}
 	}
 	::BitBlt(hDC, clientRect.left, clientRect.top, nW, nH, hMemDC, 0, 0, SRCCOPY);
-	::SelectObject(hMemDC, hOldBitmap);
-	::DeleteObject(hBitmap);
-	::DeleteDC(hMemDC);
 }
 
 ///////////////////////////////////////////////////////////////////////////////////
@@ -872,6 +1012,14 @@ CStartScreen::CResult CStartScreen::OnClick(int nX, int nY) {
 			if (hit.Index >= 0 && hit.Index < 4) result.Action = actions[hit.Index];
 			break;
 		}
+		case HIT_QUICK_FOLDER:
+			if (hit.Index >= 0 && hit.Index < (int)m_quickFolders.size()) {
+				CString sDir = m_quickFolders[hit.Index].second;
+				sDir.TrimRight(_T('\\'));
+				result.Action = ACTION_OPEN_FILE;
+				result.File = sDir + _T("\\");
+			}
+			break;
 		case HIT_CLEAR_RECENT:
 			if (!s_bTestLists) WriteLines(_T("StartRecent.txt"), std::vector<CString>());
 			m_recent.clear();

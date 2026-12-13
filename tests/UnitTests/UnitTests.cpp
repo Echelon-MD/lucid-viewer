@@ -498,6 +498,60 @@ static void Test_CoreUtils_ShapeConstraintAndHdrConversion() {
 	CHECK(CoreUtils::LinearToSrgb8(4.0f) <= 255 && CoreUtils::LinearToSrgb8(4.0f) >= 245); // HDR rolloff
 }
 
+static void Test_CoreUtils_UiThemeContrastAndSidePanelClamp() {
+	// Color blending: endpoints, midpoint, out-of-range clamping
+	uint8_t r = 0, g = 0, b = 0;
+	CoreUtils::BlendColorRgb(10, 20, 30, 210, 120, 230, 0.0f, r, g, b);
+	CHECK(r == 10 && g == 20 && b == 30);
+	CoreUtils::BlendColorRgb(10, 20, 30, 210, 120, 230, 1.0f, r, g, b);
+	CHECK(r == 210 && g == 120 && b == 230);
+	CoreUtils::BlendColorRgb(0, 100, 200, 100, 200, 100, 0.5f, r, g, b);
+	CHECK(r == 50 && g == 150 && b == 150);
+	CoreUtils::BlendColorRgb(10, 20, 30, 200, 210, 220, -2.0f, r, g, b);
+	CHECK(r == 10 && g == 20 && b == 30);
+	CoreUtils::BlendColorRgb(10, 20, 30, 200, 210, 220, 5.0f, r, g, b);
+	CHECK(r == 200 && g == 210 && b == 220);
+
+	// Relative luminance & WCAG contrast ratio
+	CHECK(fabs(CoreUtils::RelativeLuminance(0, 0, 0) - 0.0f) < 1e-5f);
+	CHECK(fabs(CoreUtils::RelativeLuminance(255, 255, 255) - 1.0f) < 1e-4f);
+	CHECK(CoreUtils::RelativeLuminance(0, 255, 0) > CoreUtils::RelativeLuminance(255, 0, 0));
+	CHECK(CoreUtils::RelativeLuminance(255, 0, 0) > CoreUtils::RelativeLuminance(0, 0, 255));
+	CHECK(fabs(CoreUtils::ContrastRatio(0, 0, 0, 255, 255, 255) - 21.0f) < 0.05f);
+	CHECK(fabs(CoreUtils::ContrastRatio(128, 128, 128, 128, 128, 128) - 1.0f) < 1e-4f);
+	CHECK(fabs(CoreUtils::ContrastRatio(20, 40, 80, 220, 230, 240) - CoreUtils::ContrastRatio(220, 230, 240, 20, 40, 80)) < 1e-4f);
+
+	// EnsureAccentContrast lifts dark accents on dark surface to >= 4.2:1
+	CoreUtils::EnsureAccentContrast(10, 20, 60, true, r, g, b);
+	CHECK(CoreUtils::ContrastRatio(r, g, b, 26, 26, 29) >= 4.2f);
+	// EnsureAccentContrast darkens bright yellow accents on light surface to >= 4.2:1
+	CoreUtils::EnsureAccentContrast(250, 245, 160, false, r, g, b);
+	CHECK(CoreUtils::ContrastRatio(r, g, b, 246, 246, 248) >= 4.2f);
+	// Already legible accent stays unchanged
+	CoreUtils::EnsureAccentContrast(96, 205, 255, true, r, g, b);
+	CHECK(r == 96 && g == 205 && b == 255);
+
+	// Side panel width clamping (min, max, narrow window preservation of image area)
+	CHECK(CoreUtils::ClampSidePanelWidth(100, 1280) == 180);
+	CHECK(CoreUtils::ClampSidePanelWidth(320, 1280) == 320);
+	CHECK(CoreUtils::ClampSidePanelWidth(900, 1280) == 560);
+	CHECK(CoreUtils::ClampSidePanelWidth(400, 480) == 320); // leaves 160px image area
+	CHECK(CoreUtils::ClampSidePanelWidth(400, 300) == 180); // respects min floor
+
+	// Precision Touchpad fractional wheel accumulator
+	int accum = 0;
+	CHECK(CoreUtils::AccumulateWheelStep(accum, 40) == 0 && accum == 40);
+	CHECK(CoreUtils::AccumulateWheelStep(accum, 40) == 0 && accum == 80);
+	CHECK(CoreUtils::AccumulateWheelStep(accum, 40) == 1 && accum == 0);
+	// Direction reversal resets stale partial delta
+	CHECK(CoreUtils::AccumulateWheelStep(accum, 50) == 0 && accum == 50);
+	CHECK(CoreUtils::AccumulateWheelStep(accum, -60) == 0 && accum == -60);
+	CHECK(CoreUtils::AccumulateWheelStep(accum, -60) == -1 && accum == 0);
+	// Standard full detent fires immediately
+	CHECK(CoreUtils::AccumulateWheelStep(accum, -120) == -1 && accum == 0);
+	CHECK(CoreUtils::AccumulateWheelStep(accum, 240) == 2 && accum == 0);
+}
+
 int main() {
 	Test_CompareVersions_NormalAndPrefix();
 	Test_CompareVersions_ConsecutiveDotsNotCollapsed();
@@ -516,6 +570,7 @@ int main() {
 	Test_CoreUtils_DirectoryWatcherHandleCountAndMockFs();
 	Test_Concurrency_FolderGridJoinAndCoalescedQueueAndShareDeferral();
 	Test_CoreUtils_ShapeConstraintAndHdrConversion();
+	Test_CoreUtils_UiThemeContrastAndSidePanelClamp();
 
 	printf("%d passed, %d failed\n", s_nPassed, s_nFailed);
 	return s_nFailed == 0 ? 0 : 1;

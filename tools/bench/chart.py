@@ -7,7 +7,8 @@ from matplotlib.patches import FancyBboxPatch
 
 results = [json.loads(l) for l in open(sys.argv[1], encoding='utf-8')]
 out = sys.argv[2]  # path prefix, -light.png / -dark.png are appended
-apps = ['Lucid Viewer 1.0.0', 'JPEGView 1.3.46', 'Windows Photos', 'ImageGlass']
+lucid_name = next((r['name'] for r in results if r['name'].startswith('Lucid Viewer')), 'Lucid Viewer 1.3.0')
+apps = [lucid_name, 'JPEGView 1.3.46', 'Windows Photos', 'ImageGlass']
 labels = ['Lucid Viewer', 'JPEGView 1.3.46', 'Windows Photos', 'ImageGlass 10']
 tests = [('bench2.jpg', '2 MP JPEG'), ('bench24.jpg', '24 MP JPEG'), ('bench24.png', '24 MP PNG')]
 val = {(r['name'], r['image']): r['median_ms'] for r in results}

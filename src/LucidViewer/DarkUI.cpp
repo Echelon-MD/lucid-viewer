@@ -1,8 +1,11 @@
 #include "StdAfx.h"
 #include "DarkUI.h"
 #include "SettingsProvider.h"
+#include "CoreUtils.h"
+#include "UIGraphics.h"
 #include <uxtheme.h>
 #include <gdiplus.h>
+#include <richedit.h>
 #include <map>
 #include <vector>
 
@@ -15,26 +18,102 @@ static int s_nForcedTheme = -1;
 static std::map<COLORREF, HBRUSH> s_brushes;
 static const TCHAR* BACKGROUND_PROPERTY = _T("LucidViewer.DarkUI.Background");
 
-static const CPalette s_dark = {
-	RGB(32, 32, 32), RGB(39, 39, 39), RGB(55, 55, 55), RGB(66, 66, 66), RGB(235, 235, 235), RGB(160, 160, 160),
-	RGB(78, 78, 78), RGB(76, 194, 255), RGB(0, 0, 0), RGB(58, 58, 58)
+static const CPalette s_darkBase = {
+	RGB(26, 26, 29),    // Window
+	RGB(20, 20, 23),    // Surface
+	RGB(38, 38, 43),    // Control
+	RGB(50, 50, 57),    // ControlHot
+	RGB(240, 240, 244), // Text
+	RGB(152, 154, 165), // SubText
+	RGB(48, 48, 56),    // Border
+	RGB(76, 163, 255),  // Accent
+	RGB(12, 14, 18),    // AccentText
+	RGB(46, 54, 68),    // Selection
+	RGB(62, 62, 72),    // ControlPressed
+	RGB(82, 84, 96),    // BorderStrong
+	RGB(30, 58, 92),    // AccentSoft
+	RGB(196, 56, 66)    // Danger
 };
-static const CPalette s_light = {
-	RGB(243, 243, 243), RGB(255, 255, 255), RGB(253, 253, 253), RGB(245, 245, 245), RGB(26, 26, 26), RGB(96, 96, 96),
-	RGB(204, 204, 204), RGB(0, 95, 184), RGB(255, 255, 255), RGB(229, 239, 250)
+static const CPalette s_lightBase = {
+	RGB(245, 246, 248), // Window
+	RGB(252, 252, 254), // Surface
+	RGB(255, 255, 255), // Control
+	RGB(236, 238, 243), // ControlHot
+	RGB(22, 24, 28),    // Text
+	RGB(98, 102, 114),  // SubText
+	RGB(218, 221, 228), // Border
+	RGB(0, 103, 192),   // Accent
+	RGB(255, 255, 255), // AccentText
+	RGB(226, 237, 250), // Selection
+	RGB(222, 226, 234), // ControlPressed
+	RGB(172, 178, 190), // BorderStrong
+	RGB(214, 232, 252), // AccentSoft
+	RGB(196, 43, 28)    // Danger
 };
+
+static CPalette s_activePalette = s_darkBase;
+static bool s_bPaletteInitialized = false;
+static bool s_bPaletteDark = true;
+
+static bool ReadWindowsAccentColor(COLORREF& outColor) {
+	DWORD dwAccent = 0, dwSize = sizeof(dwAccent);
+	if (::RegGetValue(HKEY_CURRENT_USER, _T("Software\\Microsoft\\Windows\\DWM"),
+		_T("AccentColor"), RRF_RT_REG_DWORD, NULL, &dwAccent, &dwSize) == ERROR_SUCCESS) {
+		// Registry stores ABGR
+		outColor = RGB(dwAccent & 0xFF, (dwAccent >> 8) & 0xFF, (dwAccent >> 16) & 0xFF);
+		return true;
+	}
+	return false;
+}
 
 bool IsDark() {
 	if (s_nForcedTheme >= 0) return s_nForcedTheme == 1;
 	return CSettingsProvider::This().ChromeDarkTheme();
 }
 
+void RefreshTheme() {
+	HIGHCONTRAST hc{ 0 };
+	hc.cbSize = sizeof(hc);
+	if (::SystemParametersInfo(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0) {
+		COLORREF bg = ::GetSysColor(COLOR_WINDOW);
+		COLORREF fg = ::GetSysColor(COLOR_WINDOWTEXT);
+		COLORREF hi = ::GetSysColor(COLOR_HIGHLIGHT);
+		COLORREF hiText = ::GetSysColor(COLOR_HIGHLIGHTTEXT);
+		COLORREF sub = ::GetSysColor(COLOR_GRAYTEXT);
+		s_activePalette = {
+			bg, bg, bg, hi, fg, sub, fg, hi, hiText, hi, hi, fg, bg, hi
+		};
+		s_bPaletteInitialized = true;
+		s_bPaletteDark = CoreUtils::RelativeLuminance(GetRValue(bg), GetGValue(bg), GetBValue(bg)) < 0.4f;
+		return;
+	}
+	bool bDark = IsDark();
+	s_activePalette = bDark ? s_darkBase : s_lightBase;
+	s_bPaletteDark = bDark;
+	s_bPaletteInitialized = true;
+
+	COLORREF sysAccent = 0;
+	if (s_nForcedTheme < 0 && CSettingsProvider::This().UseSystemAccentColor() && ReadWindowsAccentColor(sysAccent)) {
+		uint8_t r = 0, g = 0, b = 0;
+		CoreUtils::EnsureAccentContrast(GetRValue(sysAccent), GetGValue(sysAccent), GetBValue(sysAccent), bDark, r, g, b);
+		s_activePalette.Accent = RGB(r, g, b);
+		s_activePalette.AccentText = CoreUtils::RelativeLuminance(r, g, b) > 0.42f ? RGB(12, 14, 18) : RGB(255, 255, 255);
+		s_activePalette.AccentSoft = UIGraphics::BlendColor(s_activePalette.Surface, s_activePalette.Accent, bDark ? 0.24f : 0.16f);
+		s_activePalette.Selection = UIGraphics::BlendColor(s_activePalette.Surface, s_activePalette.Accent, bDark ? 0.20f : 0.14f);
+	}
+}
+
 void ForceTheme(int nDark) {
 	s_nForcedTheme = nDark;
+	RefreshTheme();
 }
 
 const CPalette& Colors() {
-	return IsDark() ? s_dark : s_light;
+	bool bDark = IsDark();
+	if (!s_bPaletteInitialized || s_bPaletteDark != bDark) {
+		RefreshTheme();
+	}
+	return s_activePalette;
 }
 
 HBRUSH Brush(COLORREF color) {
@@ -81,8 +160,22 @@ static AllowDarkModeForWindowFn GetAllowDarkModeForWindow() {
 	return pFunction;
 }
 
-static void SetDarkTitleBar(HWND hWnd, bool bDark) {
-	typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+static DWORD GetWinBuildNumber() {
+	static DWORD s_build = 0;
+	static bool s_loaded = false;
+	if (!s_loaded) {
+		s_loaded = true;
+		OSVERSIONINFOEXW info = { sizeof(info) };
+		typedef LONG (WINAPI *RtlGetVersionFn)(OSVERSIONINFOEXW*);
+		RtlGetVersionFn rtlGetVersion = (RtlGetVersionFn)::GetProcAddress(::GetModuleHandle(_T("ntdll.dll")), "RtlGetVersion");
+		if (rtlGetVersion != NULL && rtlGetVersion(&info) == 0) s_build = info.dwBuildNumber;
+	}
+	return s_build;
+}
+
+typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+
+static DwmSetWindowAttributeFn GetDwmSetWindowAttribute() {
 	static DwmSetWindowAttributeFn dwmSetWindowAttribute = NULL;
 	static bool bLoaded = false;
 	if (!bLoaded) {
@@ -90,11 +183,29 @@ static void SetDarkTitleBar(HWND hWnd, bool bDark) {
 		HMODULE hDwm = ::LoadLibrary(_T("dwmapi.dll"));
 		if (hDwm != NULL) dwmSetWindowAttribute = (DwmSetWindowAttributeFn)::GetProcAddress(hDwm, "DwmSetWindowAttribute");
 	}
+	return dwmSetWindowAttribute;
+}
+
+static void SetDarkTitleBar(HWND hWnd, bool bDark) {
+	DwmSetWindowAttributeFn dwmSetWindowAttribute = GetDwmSetWindowAttribute();
 	if (dwmSetWindowAttribute == NULL) return;
 	BOOL bValue = bDark ? TRUE : FALSE;
 	if (FAILED(dwmSetWindowAttribute(hWnd, 20, &bValue, sizeof(bValue)))) {
 		dwmSetWindowAttribute(hWnd, 19, &bValue, sizeof(bValue));
 	}
+	// Windows 11+: harmonize window border color with active theme
+	if (GetWinBuildNumber() >= 22000) {
+		COLORREF borderCol = Colors().Border;
+		dwmSetWindowAttribute(hWnd, 34 /* DWMWA_BORDER_COLOR */, &borderCol, sizeof(borderCol));
+	}
+}
+
+void SetRoundedCorners(HWND hWnd, bool bSmall) {
+	if (GetWinBuildNumber() < 22000) return;
+	DwmSetWindowAttributeFn dwmSetWindowAttribute = GetDwmSetWindowAttribute();
+	if (dwmSetWindowAttribute == NULL) return;
+	DWORD pref = bSmall ? 3 /* DWMWCP_ROUNDSMALL */ : 2 /* DWMWCP_ROUND */;
+	dwmSetWindowAttribute(hWnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof(pref));
 }
 
 // The header of a list view sends its custom draw notification to the list view: light text on the dark header
@@ -142,6 +253,15 @@ void ApplyToControl(HWND hControl) {
 	} else if (_tcsicmp(sClass, _T("Button")) == 0 || _tcsicmp(sClass, _T("ListBox")) == 0 || _tcsicmp(sClass, _T("ScrollBar")) == 0 ||
 		_tcsicmp(sClass, _T("msctls_updown32")) == 0) {
 		sTheme = bDark ? L"DarkMode_Explorer" : L"Explorer";
+	} else if (_tcsnicmp(sClass, _T("RichEdit"), 8) == 0) {
+		sTheme = bDark ? L"DarkMode_Explorer" : L"Explorer";
+		const CPalette& colors = Colors();
+		::SendMessage(hControl, EM_SETBKGNDCOLOR, 0, (LPARAM)colors.Window);
+		CHARFORMAT2 cf{ 0 };
+		cf.cbSize = sizeof(cf);
+		cf.dwMask = CFM_COLOR;
+		cf.crTextColor = colors.Text;
+		::SendMessage(hControl, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
 	} else if (_tcsicmp(sClass, _T("Static")) != 0) {
 		// own window classes: their scroll bars
 		sTheme = bDark ? L"DarkMode_Explorer" : L"Explorer";
@@ -162,7 +282,29 @@ void ApplyToWindow(HWND hWnd) {
 	AllowDarkModeForWindowFn allowDarkModeForWindow = GetAllowDarkModeForWindow();
 	if (allowDarkModeForWindow != NULL) allowDarkModeForWindow(hWnd, bDark ? TRUE : FALSE);
 	SetDarkTitleBar(hWnd, bDark);
+	SetRoundedCorners(hWnd, false);
 	::EnumChildWindows(hWnd, ApplyToChild, 0);
+}
+
+bool HandleWndProcMessage(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam, LRESULT& lResult, bool bHandleErase) {
+	if (nMsg == WM_ERASEBKGND && bHandleErase) {
+		RECT rc;
+		::GetClientRect(hWnd, &rc);
+		::FillRect((HDC)wParam, &rc, Brush(Colors().Window));
+		lResult = 1;
+		return true;
+	}
+	HBRUSH hBrush = CtlColor(nMsg, wParam, lParam, Colors().Window);
+	if (hBrush != NULL) {
+		lResult = (LRESULT)hBrush;
+		return true;
+	}
+	if (nMsg == WM_NOTIFY) {
+		if (CustomDrawButton(lParam, lResult) || CustomDrawTrackbar(lParam, lResult)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void SetBackground(HWND hParent, COLORREF color) {
@@ -250,8 +392,6 @@ bool CustomDrawButton(LPARAM lParam, LRESULT& result) {
 	bool bPushLike = (nStyle & BS_PUSHLIKE) != 0;
 	bool bPush = nType == BS_PUSHBUTTON || nType == BS_DEFPUSHBUTTON || bPushLike;
 	if (nType == BS_GROUPBOX || nType == BS_OWNERDRAW || (!bCheckBox && !bRadio && !bPush)) return false;
-	// push buttons keep the look of Windows in light mode
-	if (bPush && !bPushLike && !IsDark()) return false;
 
 	const CPalette& colors = Colors();
 	HDC hDC = pDraw->hdc;
@@ -264,22 +404,22 @@ bool CustomDrawButton(LPARAM lParam, LRESULT& result) {
 	COLORREF background = GetBackground(::GetParent(hButton));
 	::FillRect(hDC, &rect, Brush(background));
 
-	Gdiplus::Graphics graphics(hDC);
-	graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
 	float fScale = Scale(hButton, 100) / 100.0f;
 
 	if (bPush) {
 		bool bDefault = nType == BS_DEFPUSHBUTTON || (bPushLike && bChecked);
-		COLORREF fill = bDefault ? colors.Accent : (bPressed ? colors.Border : (bHot ? colors.ControlHot : colors.Control));
-		if (bDefault && (bHot || bPressed)) {
-			fill = RGB(GetRValue(fill) * 9 / 10, GetGValue(fill) * 9 / 10, GetBValue(fill) * 9 / 10);
+		COLORREF fill = bDefault ? colors.Accent : (bPressed ? colors.ControlPressed : (bHot ? colors.ControlHot : colors.Control));
+		if (bDefault && bPressed) {
+			fill = UIGraphics::BlendColor(fill, RGB(0, 0, 0), 0.16f);
+		} else if (bDefault && bHot) {
+			fill = UIGraphics::BlendColor(fill, IsDark() ? RGB(255, 255, 255) : RGB(0, 0, 0), 0.10f);
 		}
-		Gdiplus::GraphicsPath path;
-		AddRoundRect(path, rect.left + 0.5f, rect.top + 0.5f, rect.right - rect.left - 1.0f, rect.bottom - rect.top - 1.0f, 4 * fScale);
-		Gdiplus::SolidBrush brush(ToColor(fill));
-		graphics.FillPath(&brush, &path);
-		Gdiplus::Pen pen(ToColor(bFocus && !bDefault ? colors.Accent : (bDefault ? fill : colors.Border)), 1.0f);
-		graphics.DrawPath(&pen, &path);
+		COLORREF border = bFocus && !bDefault ? colors.Accent : (bDefault ? fill : (bHot ? colors.BorderStrong : colors.Border));
+		{
+			Gdiplus::Graphics graphics(hDC);
+			graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			UIGraphics::FillRoundRect(graphics, CRect(rect), fill, 5.0f * fScale, border, 1.0f);
+		}
 		COLORREF text = !bEnabled ? colors.SubText : (bDefault ? colors.AccentText : colors.Text);
 		DrawButtonText(hDC, hButton, rect, text, DT_CENTER);
 		result = CDRF_SKIPDEFAULT;
@@ -288,42 +428,46 @@ bool CustomDrawButton(LPARAM lParam, LRESULT& result) {
 
 	float fHeight = (float)(rect.bottom - rect.top);
 	float fTextX;
-	if (bCheckBox) {
-		// switch like in the settings of Windows 11
-		float fW = 36 * fScale, fH = 18 * fScale;
-		float fX = rect.left + 1.0f, fY = rect.top + (fHeight - fH) / 2;
-		Gdiplus::GraphicsPath path;
-		AddRoundRect(path, fX, fY, fW, fH, fH / 2);
-		if (bChecked) {
-			Gdiplus::SolidBrush brush(ToColor(bEnabled ? colors.Accent : colors.Border));
-			graphics.FillPath(&brush, &path);
+	{
+		Gdiplus::Graphics graphics(hDC);
+		graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		if (bCheckBox) {
+			// switch like in the settings of Windows 11
+			float fW = 36 * fScale, fH = 18 * fScale;
+			float fX = rect.left + 1.0f, fY = rect.top + (fHeight - fH) / 2;
+			Gdiplus::GraphicsPath path;
+			AddRoundRect(path, fX, fY, fW, fH, fH / 2);
+			if (bChecked) {
+				Gdiplus::SolidBrush brush(ToColor(bEnabled ? colors.Accent : colors.Border));
+				graphics.FillPath(&brush, &path);
+			} else {
+				Gdiplus::SolidBrush brush(ToColor(bHot ? colors.ControlHot : background));
+				graphics.FillPath(&brush, &path);
+				Gdiplus::Pen pen(ToColor(colors.SubText), 1.2f * fScale);
+				graphics.DrawPath(&pen, &path);
+			}
+			float fKnob = (bHot || bPressed ? 12 : 10) * fScale;
+			float fKnobX = bChecked ? fX + fW - fH / 2 - fKnob / 2 : fX + fH / 2 - fKnob / 2;
+			Gdiplus::SolidBrush knob(ToColor(bChecked ? colors.AccentText : colors.SubText));
+			graphics.FillEllipse(&knob, fKnobX, fY + (fH - fKnob) / 2, fKnob, fKnob);
+			fTextX = fX + fW + 8 * fScale;
 		} else {
-			Gdiplus::SolidBrush brush(ToColor(bHot ? colors.ControlHot : background));
-			graphics.FillPath(&brush, &path);
-			Gdiplus::Pen pen(ToColor(colors.SubText), 1.2f * fScale);
-			graphics.DrawPath(&pen, &path);
+			float fD = 16 * fScale;
+			float fX = rect.left + 1.0f, fY = rect.top + (fHeight - fD) / 2;
+			if (bChecked) {
+				Gdiplus::SolidBrush brush(ToColor(bEnabled ? colors.Accent : colors.Border));
+				graphics.FillEllipse(&brush, fX, fY, fD, fD);
+				float fDot = (bHot ? 8 : 7) * fScale;
+				Gdiplus::SolidBrush dot(ToColor(colors.AccentText));
+				graphics.FillEllipse(&dot, fX + (fD - fDot) / 2, fY + (fD - fDot) / 2, fDot, fDot);
+			} else {
+				Gdiplus::SolidBrush brush(ToColor(bHot ? colors.ControlHot : colors.Control));
+				graphics.FillEllipse(&brush, fX, fY, fD, fD);
+				Gdiplus::Pen pen(ToColor(colors.SubText), 1.2f * fScale);
+				graphics.DrawEllipse(&pen, fX, fY, fD, fD);
+			}
+			fTextX = fX + fD + 8 * fScale;
 		}
-		float fKnob = (bHot || bPressed ? 12 : 10) * fScale;
-		float fKnobX = bChecked ? fX + fW - fH / 2 - fKnob / 2 : fX + fH / 2 - fKnob / 2;
-		Gdiplus::SolidBrush knob(ToColor(bChecked ? colors.AccentText : colors.SubText));
-		graphics.FillEllipse(&knob, fKnobX, fY + (fH - fKnob) / 2, fKnob, fKnob);
-		fTextX = fX + fW + 8 * fScale;
-	} else {
-		float fD = 16 * fScale;
-		float fX = rect.left + 1.0f, fY = rect.top + (fHeight - fD) / 2;
-		if (bChecked) {
-			Gdiplus::SolidBrush brush(ToColor(bEnabled ? colors.Accent : colors.Border));
-			graphics.FillEllipse(&brush, fX, fY, fD, fD);
-			float fDot = (bHot ? 8 : 7) * fScale;
-			Gdiplus::SolidBrush dot(ToColor(colors.AccentText));
-			graphics.FillEllipse(&dot, fX + (fD - fDot) / 2, fY + (fD - fDot) / 2, fDot, fDot);
-		} else {
-			Gdiplus::SolidBrush brush(ToColor(bHot ? colors.ControlHot : colors.Control));
-			graphics.FillEllipse(&brush, fX, fY, fD, fD);
-			Gdiplus::Pen pen(ToColor(colors.SubText), 1.2f * fScale);
-			graphics.DrawEllipse(&pen, fX, fY, fD, fD);
-		}
-		fTextX = fX + fD + 8 * fScale;
 	}
 	RECT textRect = rect;
 	textRect.left = (LONG)(fTextX + 0.5f);
@@ -335,6 +479,66 @@ bool CustomDrawButton(LPARAM lParam, LRESULT& result) {
 	}
 	result = CDRF_SKIPDEFAULT;
 	return true;
+}
+
+bool CustomDrawTrackbar(LPARAM lParam, LRESULT& result) {
+	NMHDR* pHeader = (NMHDR*)lParam;
+	if (pHeader->code != NM_CUSTOMDRAW) return false;
+	TCHAR sClass[32] = { 0 };
+	::GetClassName(pHeader->hwndFrom, sClass, 32);
+	if (_tcsicmp(sClass, TRACKBAR_CLASS) != 0) return false;
+
+	NMCUSTOMDRAW* pDraw = (NMCUSTOMDRAW*)lParam;
+	if (pDraw->dwDrawStage == CDDS_PREPAINT) {
+		result = CDRF_NOTIFYITEMDRAW;
+		return true;
+	}
+	if (pDraw->dwDrawStage != CDDS_ITEMPREPAINT) return false;
+
+	const CPalette& colors = Colors();
+	HWND hTrack = pHeader->hwndFrom;
+	bool bEnabled = ::IsWindowEnabled(hTrack) != FALSE;
+	float fScale = Scale(hTrack, 100) / 100.0f;
+	Gdiplus::Graphics g(pDraw->hdc);
+	g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+	if (pDraw->dwItemSpec == TBCD_CHANNEL) {
+		CRect rc = pDraw->rc;
+		int cy = rc.CenterPoint().y;
+		float h = max(3.0f, 3.5f * fScale);
+		CRect trackRc(rc.left, (int)(cy - h * 0.5f), rc.right, (int)(cy + h * 0.5f + 0.5f));
+		UIGraphics::FillRoundRect(g, trackRc, colors.Border, h * 0.5f);
+		int nMin = (int)::SendMessage(hTrack, TBM_GETRANGEMIN, 0, 0);
+		int nMax = (int)::SendMessage(hTrack, TBM_GETRANGEMAX, 0, 0);
+		int nPos = (int)::SendMessage(hTrack, TBM_GETPOS, 0, 0);
+		if (bEnabled && nMax > nMin) {
+			float frac = (float)(nPos - nMin) / (float)(nMax - nMin);
+			int fillRight = rc.left + (int)(rc.Width() * max(0.0f, min(1.0f, frac)) + 0.5f);
+			if (fillRight > rc.left + 2) {
+				CRect activeRc(rc.left, trackRc.top, fillRight, trackRc.bottom);
+				UIGraphics::FillRoundRect(g, activeRc, colors.Accent, h * 0.5f);
+			}
+		}
+		result = CDRF_SKIPDEFAULT;
+		return true;
+	}
+	if (pDraw->dwItemSpec == TBCD_THUMB) {
+		CRect rc = pDraw->rc;
+		float cx = (rc.left + rc.right) * 0.5f;
+		float cy = (rc.top + rc.bottom) * 0.5f;
+		bool bHot = (pDraw->uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0;
+		float outerR = (bHot ? 7.0f : 6.0f) * fScale;
+		Gdiplus::SolidBrush outer(UIGraphics::ToColor(bEnabled ? colors.Control : colors.Border));
+		g.FillEllipse(&outer, cx - outerR, cy - outerR, outerR * 2.0f, outerR * 2.0f);
+		Gdiplus::Pen ring(UIGraphics::ToColor(bEnabled ? (bHot ? colors.Accent : colors.BorderStrong) : colors.Border), max(1.0f, fScale));
+		g.DrawEllipse(&ring, cx - outerR, cy - outerR, outerR * 2.0f, outerR * 2.0f);
+		float innerR = (bHot ? 4.0f : 3.2f) * fScale;
+		Gdiplus::SolidBrush inner(UIGraphics::ToColor(bEnabled ? colors.Accent : colors.SubText));
+		g.FillEllipse(&inner, cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
+		result = CDRF_SKIPDEFAULT;
+		return true;
+	}
+	return false;
 }
 
 ///////////////////////////////////////////////////////////////////////////////////

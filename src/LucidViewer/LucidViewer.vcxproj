@@ -152,7 +152,7 @@
       <AdditionalOptions>/IGNORE:4099 %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <Manifest>
-      <EnableDPIAwareness>true</EnableDPIAwareness>
+      <EnableDPIAwareness>PerMonitorHighDPIAware</EnableDPIAwareness>
     </Manifest>
     <PostBuildEvent>
       <Command>call "$(SolutionDir)..\extras\scripts\LucidViewer.vcxproj-postbuild-event.bat" "$(PlatformArchitecture)" "$(ProjectName)" "$(ProjectDir)" "$(OutDirFullPath)"</Command>
@@ -201,7 +201,7 @@
       <AdditionalOptions>/IGNORE:4099 %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <Manifest>
-      <EnableDPIAwareness>true</EnableDPIAwareness>
+      <EnableDPIAwareness>PerMonitorHighDPIAware</EnableDPIAwareness>
     </Manifest>
     <PostBuildEvent>
       <Command>call "$(SolutionDir)..\extras\scripts\LucidViewer.vcxproj-postbuild-event.bat" "$(PlatformArchitecture)" "$(ProjectName)" "$(ProjectDir)" "$(OutDirFullPath)"</Command>
@@ -260,7 +260,7 @@
       <AdditionalOptions>/IGNORE:4099 %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <Manifest>
-      <EnableDPIAwareness>true</EnableDPIAwareness>
+      <EnableDPIAwareness>PerMonitorHighDPIAware</EnableDPIAwareness>
     </Manifest>
     <PostBuildEvent>
       <Command>call "$(SolutionDir)..\extras\scripts\LucidViewer.vcxproj-postbuild-event.bat" "$(PlatformArchitecture)" "$(ProjectName)" "$(ProjectDir)" "$(OutDirFullPath)"</Command>
@@ -317,7 +317,7 @@
       <AdditionalOptions>/IGNORE:4099 %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <Manifest>
-      <EnableDPIAwareness>true</EnableDPIAwareness>
+      <EnableDPIAwareness>PerMonitorHighDPIAware</EnableDPIAwareness>
     </Manifest>
     <PostBuildEvent>
       <Command>call "$(SolutionDir)..\extras\scripts\LucidViewer.vcxproj-postbuild-event.bat" "$(PlatformArchitecture)" "$(ProjectName)" "$(ProjectDir)" "$(OutDirFullPath)"</Command>
@@ -373,7 +373,7 @@
       <AdditionalOptions>/IGNORE:4099 %(AdditionalOptions)</AdditionalOptions>
     </Link>
     <Manifest>
-      <EnableDPIAwareness>true</EnableDPIAwareness>
+      <EnableDPIAwareness>PerMonitorHighDPIAware</EnableDPIAwareness>
     </Manifest>
     <PostBuildEvent>
       <Command>call "$(SolutionDir)..\extras\scripts\LucidViewer.vcxproj-postbuild-event.bat" "ARM64" "$(ProjectName)" "$(ProjectDir)" "$(OutDirFullPath)"</Command>
@@ -524,6 +524,7 @@
     <ClInclude Include="UpdateCheck.h" />
     <ClInclude Include="FolderGrid.h" />
     <ClInclude Include="CoreUtils.h" />
+    <ClInclude Include="UIGraphics.h" />
     <ClInclude Include="ShellThumbnails.h" />
     <ClInclude Include="CommandPalette.h" />
     <ClInclude Include="CompareWindow.h" />

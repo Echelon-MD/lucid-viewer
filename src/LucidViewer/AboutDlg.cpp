@@ -76,7 +76,7 @@ LRESULT CAboutDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lPara
 	m_lblNumCores.SetWindowText(CString(CNLS::GetString(_T("Number of CPU cores used"))) + _T(": ") + sNumCores);
 	m_btnClose.SetWindowText(CNLS::GetString(_T("Close")));
 
-	m_richEdit.SetBackgroundColor(::GetSysColor(COLOR_3DFACE));
+	m_richEdit.SetBackgroundColor(DarkUI::Colors().Window);
 	m_richEdit.SetAutoURLDetect(TRUE);
 	m_richEdit.SetWindowText(CString(CNLS::GetString(_T("Licensed under the GNU general public license (GPL), see readme file for details"))) + 
 		_T(":\nfile://") + GetReadmeFileName() + _T("\n") + 
@@ -89,6 +89,7 @@ LRESULT CAboutDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lPara
 	m_lblIcon.SetIcon(hIconLarge);
 
 	HelpersGUI::FitDialogToTexts(m_hWnd);
+	DarkUI::ApplyToWindow(m_hWnd);
 
 	return TRUE;
 }

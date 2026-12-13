@@ -1374,3 +1374,31 @@ Previous frame	Önceki kare
 Play / Pause	Oynat / Duraklat
 Next frame	Sonraki kare
 Playback speed	Oynatma hızı
+Main menu	Ana menü
+Commands	Komutlar
+Compact toolbar	Kompakt araç çubuğu
+Classic interface	Klasik arayüz
+Classic interface enabled.	Klasik arayüz etkinleştirildi.
+Modern interface enabled.	Modern arayüz etkinleştirildi.
+Theme	Tema
+System (Auto)	Sistem (Otomatik)
+Dark	Koyu
+Light	Açık
+Theme: System (Auto)	Tema: Sistem (Otomatik)
+Theme: Dark	Tema: Koyu
+Theme: Light	Tema: Açık
+Vivid	Canlı
+B&W	S&B
+Warm	Sıcak
+Cool	Soğuk
+Preset: Vivid	Ön ayar: Canlı
+Preset: B&W	Ön ayar: Siyah Beyaz
+Preset: Warm	Ön ayar: Sıcak
+Preset: Cool	Ön ayar: Soğuk
+Zoom level	Yakınlaştırma düzeyi
+Click to reset	Sıfırlamak için tıklayın
+Drag to resize panel (double click to reset)	Paneli boyutlandırmak için sürükleyin (sıfırlamak için çift tıklayın)
+selected	seçili
+Pictures	Resimler
+Downloads	İndirilenler
+PDF	PDF

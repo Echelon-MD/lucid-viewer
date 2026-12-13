@@ -10,6 +10,9 @@
 #include "ProcessParams.h"
 #include <shellapi.h>
 #include "StartScreen.h"
+#include "FolderGrid.h"
+#include "AboutDlg.h"
+#include "ResizeDlg.h"
 
 namespace UITest {
 
@@ -159,6 +162,108 @@ static int ShowGallery(int nPage) {
 	return 0;
 }
 
+static CFolderGrid* s_pGrid = NULL;
+
+static LRESULT CALLBACK GridWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+	switch (nMsg) {
+		case WM_PAINT:
+			if (s_pGrid != NULL) {
+				PAINTSTRUCT paint;
+				HDC hDC = ::BeginPaint(hWnd, &paint);
+				CRect rect;
+				::GetClientRect(hWnd, &rect);
+				s_pGrid->Paint(hDC, rect);
+				::EndPaint(hWnd, &paint);
+				return 0;
+			}
+			break;
+		case WM_ERASEBKGND:
+			return 1;
+		case WM_COMMAND:
+			if (LOWORD(wParam) == IDCANCEL) ::DestroyWindow(hWnd);
+			return 0;
+	}
+	return ::DefWindowProc(hWnd, nMsg, wParam, lParam);
+}
+
+static int ShowFolderGridSnapshot() {
+	std::vector<CFolderGrid::CItem> items;
+	LPCTSTR patterns[] = { _T("C:\\Windows\\Web\\Wallpaper\\ThemeA\\*.jpg"), _T("C:\\Windows\\Web\\Wallpaper\\ThemeB\\*.jpg"),
+		_T("C:\\Windows\\Web\\Screen\\*.jpg"), _T("C:\\Windows\\Web\\Wallpaper\\Windows\\*.jpg") };
+	for (LPCTSTR sPattern : patterns) {
+		CString sFolder(sPattern);
+		sFolder = sFolder.Left(sFolder.ReverseFind(_T('\\')) + 1);
+		WIN32_FIND_DATA findData;
+		HANDLE hFind = ::FindFirstFile(sPattern, &findData);
+		if (hFind == INVALID_HANDLE_VALUE) continue;
+		do {
+			items.push_back({ sFolder + findData.cFileName, 0 });
+		} while (::FindNextFile(hFind, &findData));
+		::FindClose(hFind);
+	}
+	HINSTANCE hInstance = ::GetModuleHandle(NULL);
+	WNDCLASS wndClass = { 0 };
+	wndClass.lpfnWndProc = GridWndProc;
+	wndClass.hInstance = hInstance;
+	wndClass.hCursor = ::LoadCursor(NULL, IDC_ARROW);
+	wndClass.lpszClassName = _T("LucidViewerGridTest");
+	::RegisterClass(&wndClass);
+	HWND hWnd = ::CreateWindowEx(0, _T("LucidViewerGridTest"), _T("Lucid Viewer"), WS_OVERLAPPEDWINDOW, 0, 0, 1280, 820, NULL, NULL, hInstance, NULL);
+	if (hWnd == NULL) return 1;
+	CFolderGrid grid(hWnd);
+	s_pGrid = &grid;
+	grid.SetItems(items, false, items.empty() ? NULL : (LPCTSTR)items[0].Path);
+	// Select two items to visually verify the floating multi-selection action bar too
+	if (items.size() >= 2) grid.OnKey(VK_RIGHT, false, true);
+	DarkUI::ApplyToWindow(hWnd);
+	// Kick off thumbnail worker requests immediately before snapshot delay
+	{
+		CRect rc; ::GetClientRect(hWnd, &rc);
+		HDC hDC = ::GetDC(hWnd);
+		grid.Paint(hDC, rc);
+		::ReleaseDC(hWnd, hDC);
+	}
+	DarkUI::ShowSnapshot(hWnd, IDCANCEL, 3000);
+	MSG msg;
+	while (::IsWindow(hWnd) && ::GetMessage(&msg, NULL, 0, 0) > 0) {
+		::TranslateMessage(&msg);
+		::DispatchMessage(&msg);
+	}
+	s_pGrid = NULL;
+	return 0;
+}
+
+static int ShowAboutSnapshot() {
+	HMODULE hRichEdit = ::LoadLibrary(CRichEditCtrl::GetLibraryName());
+	CAboutDlg dlg;
+	HWND hDlg = dlg.Create(NULL);
+	if (hDlg == NULL) {
+		if (hRichEdit != NULL) ::FreeLibrary(hRichEdit);
+		return 1;
+	}
+	DarkUI::ShowSnapshot(hDlg, IDCANCEL, 800);
+	MSG msg;
+	while (::IsWindow(hDlg) && ::IsWindowVisible(hDlg) && ::GetMessage(&msg, NULL, 0, 0) > 0) {
+		if (!::IsDialogMessage(hDlg, &msg)) { ::TranslateMessage(&msg); ::DispatchMessage(&msg); }
+	}
+	if (::IsWindow(hDlg)) ::DestroyWindow(hDlg);
+	if (hRichEdit != NULL) ::FreeLibrary(hRichEdit);
+	return 0;
+}
+
+static int ShowResizeSnapshot() {
+	CResizeDlg dlg(CSize(4000, 3000));
+	HWND hDlg = dlg.Create(NULL);
+	if (hDlg == NULL) return 1;
+	DarkUI::ShowSnapshot(hDlg, IDCANCEL, 800);
+	MSG msg;
+	while (::IsWindow(hDlg) && ::IsWindowVisible(hDlg) && ::GetMessage(&msg, NULL, 0, 0) > 0) {
+		if (!::IsDialogMessage(hDlg, &msg)) { ::TranslateMessage(&msg); ::DispatchMessage(&msg); }
+	}
+	if (::IsWindow(hDlg)) ::DestroyWindow(hDlg);
+	return 0;
+}
+
 int Run(LPCTSTR sCommandLine) {
 	int nArgs = 0;
 	LPWSTR* pArgs = ::CommandLineToArgvW(sCommandLine, &nArgs);
@@ -192,6 +297,12 @@ int Run(LPCTSTR sCommandLine) {
 		nResult = ShowPrint();
 	} else if (sKind.CompareNoCase(_T("gallery")) == 0) {
 		nResult = ShowGallery(nPage);
+	} else if (sKind.CompareNoCase(_T("foldergrid")) == 0) {
+		nResult = ShowFolderGridSnapshot();
+	} else if (sKind.CompareNoCase(_T("about")) == 0) {
+		nResult = ShowAboutSnapshot();
+	} else if (sKind.CompareNoCase(_T("resize")) == 0) {
+		nResult = ShowResizeSnapshot();
 	}
 	return ::GetFileAttributes(sOutput) != INVALID_FILE_ATTRIBUTES ? nResult : 2;
 }

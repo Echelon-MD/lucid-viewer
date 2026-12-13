@@ -378,6 +378,15 @@
 #define IDM_ANIM_NEXT_FRAME			16752	// :KeyMap: step to the next frame of an animated image
 #define IDM_ANIM_SPEED				16753	// :KeyMap: cycle animation playback speed (0.5x, 1x, 2x)
 #define IDM_ANIM_SAVE_FRAME			16754	// :KeyMap: save the current frame of an animated image as PNG
+#define IDM_TOGGLE_COMPACT_TOOLBAR	16760	// :KeyMap: switch between compact single-row toolbar and classic menu + toolbar
+#define IDM_TOGGLE_CLASSIC_UI		16761	// :KeyMap: switch between modern UI and classic JPEGView interface
+#define IDM_THEME_AUTO				16762	// :KeyMap: follow Windows dark/light system theme
+#define IDM_THEME_DARK				16763	// :KeyMap: switch to dark theme
+#define IDM_THEME_LIGHT				16764	// :KeyMap: switch to light theme
+#define IDM_PRESET_VIVID			16765
+#define IDM_PRESET_BW				16766
+#define IDM_PRESET_WARM				16767
+#define IDM_PRESET_COOL				16768
 
 #define IDM_CROP_SEL		20000
 #define IDM_LOSSLESS_CROP_SEL 20010

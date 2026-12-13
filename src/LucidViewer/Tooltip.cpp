@@ -1,6 +1,8 @@
 #include "StdAfx.h"
 #include "GUIControls.h"
 #include "HelpersGUI.h"
+#include "SettingsProvider.h"
+#include "UIGraphics.h"
 
 /////////////////////////////////////////////////////////////////////////////////////////////
 // Tooltip support
@@ -31,6 +33,19 @@ const CString& CTooltip::GetTooltip() const {
 void CTooltip::Paint(CDC & dc) const {
 	const CString& sTooltip = GetTooltip();
 	CRect tooltipRect = GetTooltipRect();
+	if (!CSettingsProvider::This().ClassicUI()) {
+		{
+			Gdiplus::Graphics g(dc.m_hDC);
+			g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+			float scale = (float)max(1.0, HelpersGUI::ScreenScaling);
+			UIGraphics::FillRoundRect(g, tooltipRect, RGB(26, 26, 30), 6.0f * scale, RGB(255, 255, 255), 1.0f, 232, 60);
+		}
+		dc.SetBkMode(TRANSPARENT);
+		dc.SetTextColor(RGB(240, 240, 244));
+		HelpersGUI::SelectDefaultGUIFont(dc);
+		dc.DrawText(sTooltip, sTooltip.GetLength(), tooltipRect, DT_CENTER | DT_VCENTER | DT_NOPREFIX | DT_SINGLELINE);
+		return;
+	}
 	CBrush brush;
 	DWORD backgroundColor = RGB(0, 0, 0);
 	DWORD foregroundColor = RGB(255, 255, 255);
