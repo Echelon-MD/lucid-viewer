@@ -538,7 +538,6 @@ LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 	}
 
 	StartupTrace::Mark("window sized");
-	m_bLockPaint = false;
 	m_isBeforeFileSelected = m_sStartupFile.IsEmpty();
 	if (CSettingsProvider::This().ShowStartScreen() && m_pChrome->IsEnabled() && m_sStartupFile.IsEmpty()) {
 		m_pStartScreen = new CStartScreen(m_hWnd);
@@ -566,6 +565,8 @@ LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 	if (!m_bFullScreenMode) {
 		m_pChrome->UpdateFrame();
 	}
+	// Keep paint locked across SetWindowPos / UpdateFrame so OnNCPaint/OnNCActivate do not paint GDI+ chrome 3x before the first photo frame
+	m_bLockPaint = false;
 
 	// A large photo is shown first with the fast resampling, the high quality version follows right after it.
 	// The high quality downsampling of a 24 MP photo takes ~90 ms, the user sees the photo that much earlier.
@@ -594,6 +595,7 @@ LRESULT CMainDlg::OnPaint(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, B
 	}
 
 	// On first paint show 'Open File' dialog if no file passed on command line
+	bool bFirstPaint = s_bFirst;
 	if (s_bFirst) {
 		s_bFirst = false;
 		if (m_sStartupFile.IsEmpty()) {
@@ -613,10 +615,12 @@ LRESULT CMainDlg::OnPaint(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, B
 	this->GetClientRect(&m_clientRect);
 	if (IsFolderGridActive()) {
 		m_pFolderGrid->Paint(dc.m_hDC, m_clientRect);
+		if (bFirstPaint) m_pChrome->Paint();
 		return 0;
 	}
 	if (IsStartScreenActive()) {
 		m_pStartScreen->Paint(dc.m_hDC, m_clientRect);
+		if (bFirstPaint) m_pChrome->Paint();
 		return 0;
 	}
 	CRect imageProcessingArea = m_pImageProcPanelCtl->PanelRect();
@@ -1255,7 +1259,9 @@ LRESULT CMainDlg::OnNCPaint(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHand
 		return 0;
 	}
 	::DefWindowProc(m_hWnd, uMsg, wParam, lParam);
-	m_pChrome->Paint();
+	if (!m_bLockPaint) {
+		m_pChrome->Paint();
+	}
 	return 0;
 }
 
@@ -1265,7 +1271,9 @@ LRESULT CMainDlg::OnNCActivate(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
 		return 0;
 	}
 	LRESULT lResult = ::DefWindowProc(m_hWnd, uMsg, wParam, lParam);
-	m_pChrome->Paint();
+	if (!m_bLockPaint) {
+		m_pChrome->Paint();
+	}
 	return lResult;
 }
 
