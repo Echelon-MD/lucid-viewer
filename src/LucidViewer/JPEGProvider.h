@@ -39,6 +39,9 @@ public:
 	// When the requested image is already cached, it is returned immediately. Otherwise the method
 	// blocks until the image is ready. If not specified otherwise, a read-ahead request for the next image is
 	// created automatically so that the next image will be ready immediately when requested in the future.
+	// Starts decoding the startup image on a background worker immediately so it overlaps with dialog/folder init.
+	void PrefetchStartupFile(LPCTSTR strFileName, const CProcessParams& processParams);
+
 	CJPEGImage* RequestImage(CFileList* pFileList, EReadAheadDirection eDirection, LPCTSTR strFileName, int nFrameIndex,
 		const CProcessParams & processParams, bool& bOutOfMemory, bool& bExceptionError);
 

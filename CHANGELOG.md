@@ -35,12 +35,18 @@
   O(1) LRU cache (`120` cards), visible-first lazy loading, clean joinable workers, and `ShellThumbnails` high-quality
   downscaling for oversized Windows Shell bitmaps — cutting Start Screen RAM from ~274 MB WS / 249 MB Private down to
   **~38 MB WS / 11 MB Private** (−86% WS, −95% Private) and startup CPU by 73% on large pinned collections.
-- **Smoother UI rendering & faster startup**: deferred non-client chrome painting until after `OnInitDialog` finishes so
-  the first photo frame renders immediately (**96 ms** for 2 MP JPEG, **150 ms** for 24 MP JPEG at **103 MB** RAM,
-  **468 ms** for 24 MP PNG); added persistent offscreen bitmap buffers (`CCachedSurface`) and cached GDI+ fonts in
-  `WindowChrome`, `StartScreen`, and `FolderGrid`; selective chrome surface repaints (`PaintParts`), cached toolbar layout
-  measurement, coalesced frame-only filmstrip redraws (no redundant client image repaints), lazy `CStartScreen` creation
-  when opening photos directly, and skipped redundant chrome repaints during scrolling and image panning.
+- **Smoother UI rendering & record startup speed**:
+  - Pipelined startup decoding (`CJPEGProvider::PrefetchStartupFile` overlaps decoding with panel creation and folder
+    scanning), detached unused IME context on the main image canvas (`ImmAssociateContext`), deferred non-client chrome
+    painting until after `OnInitDialog` completes, and flushed the first photo frame synchronously (`UpdateWindow`) —
+    bringing startup down to **84 ms** (2 MP JPEG), **137 ms** (24 MP JPEG at **102 MB** RAM), and **416 ms** (24 MP PNG).
+  - **Zero-copy static PNG fast path (`PNGWrapper.cpp`)**: decodes non-animated PNGs directly from the caller buffer into
+    a single output pixel buffer, eliminating 3 intermediate frame buffers (~288 MB of allocations/page faults on 24 MP PNGs)
+    and redundant full-image `memcpy` passes.
+  - Added persistent offscreen bitmap buffers (`CCachedSurface`) and cached GDI+ fonts in `WindowChrome`, `StartScreen`,
+    and `FolderGrid`; selective chrome surface repaints (`PaintParts`), cached toolbar layout measurement, coalesced
+    frame-only filmstrip redraws (no redundant client image repaints), lazy `CStartScreen` creation when opening photos
+    directly, and skipped redundant chrome repaints during scrolling and image panning.
 - **GDI+/GDI scoping fix**: separated all `Gdiplus::Graphics` lifetimes from raw GDI `StretchBlt`/`DrawText` calls across
   `WindowChrome`, `MainDlg`, `Tooltip`, `GUIControls`, `CropCtl`, `ScreenCapture`, and `DarkUI`, and moved filmstrip
   scroll arrows outside the thumbnail clip rect.

@@ -297,6 +297,133 @@ bool PngReader::BeginReading(void* buffer, size_t sizebytes, bool& outOfMemory)
 	return false;
 }
 
+static bool HasAcTLChunk(const void* bufferIn, size_t sizebytes) {
+	const char* buffer = (const char*)bufferIn;
+	if (sizebytes < 24) return false;
+	size_t offset = 8; // skip PNG signature
+	while (offset + 7 < sizebytes) {
+		if (memcmp(buffer + offset + 4, "acTL", 4) == 0) return true;
+		if (memcmp(buffer + offset + 4, "IDAT", 4) == 0) return false;
+		unsigned int chunksize = _byteswap_ulong(*(const unsigned int*)(buffer + offset));
+		if (chunksize > PNG_UINT_31_MAX) return false;
+		offset += (size_t)chunksize + 12;
+	}
+	return false;
+}
+
+struct StaticPngReadState {
+	const char* data;
+	size_t size;
+	size_t offset;
+};
+
+static void StaticPngReadFn(png_structp png_ptr, png_bytep outbuffer, png_size_t sizebytes) {
+	StaticPngReadState* st = (StaticPngReadState*)png_get_io_ptr(png_ptr);
+	if (st == NULL)
+		png_error(png_ptr, "png_get_io_ptr returned NULL");
+	else if (st->offset + sizebytes > st->size)
+		png_error(png_ptr, "Attempted to read out of bounds");
+	else {
+		memcpy(outbuffer, st->data + st->offset, sizebytes);
+		st->offset += sizebytes;
+	}
+}
+
+// Fast zero-copy path for static (non-APNG) PNGs: reads straight from caller's buffer into a single
+// output pixel buffer with zero intermediate frame buffers or full-image memcpy passes.
+static void* ReadStaticPngFast(const void* bufferIn, size_t sizebytes,
+	int& widthOut, int& heightOut, int& nchannelsOut, void*& exif_chunk, bool& outOfMemory) {
+	if (bufferIn == NULL || sizebytes < 8) return NULL;
+
+	png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+	png_infop info_ptr = png_ptr ? png_create_info_struct(png_ptr) : NULL;
+	if (!png_ptr || !info_ptr) {
+		if (png_ptr) png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+		return NULL;
+	}
+
+	unsigned char* volatile pixels = NULL;
+	png_bytepp volatile rows = NULL;
+	StaticPngReadState state = { (const char*)bufferIn + 8, sizebytes - 8, 0 };
+
+	if (setjmp(png_jmpbuf(png_ptr))) {
+		free((void*)rows);
+		free((void*)pixels);
+		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+		throw std::runtime_error("Image contains errors.");
+	}
+
+	png_set_sig_bytes(png_ptr, 8);
+	png_set_read_fn(png_ptr, &state, StaticPngReadFn);
+	png_read_info(png_ptr, info_ptr);
+	png_set_expand(png_ptr);
+	png_set_strip_16(png_ptr);
+	png_set_gray_to_rgb(png_ptr);
+	png_set_add_alpha(png_ptr, 0xff, PNG_FILLER_AFTER);
+	png_set_bgr(png_ptr);
+	(void)png_set_interlace_handling(png_ptr);
+	png_read_update_info(png_ptr, info_ptr);
+
+	unsigned int w = png_get_image_width(png_ptr, info_ptr);
+	unsigned int h = png_get_image_height(png_ptr, info_ptr);
+	if (w == 0 || h == 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION) {
+		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+		return NULL;
+	}
+	if ((double)w * (double)h > MAX_IMAGE_PIXELS) {
+		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+		outOfMemory = true;
+		return NULL;
+	}
+	unsigned int ch = png_get_channels(png_ptr, info_ptr);
+	if (ch != 4) {
+		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+		return NULL;
+	}
+
+	size_t rowbytes = png_get_rowbytes(png_ptr, info_ptr);
+	size_t totalBytes = (size_t)h * rowbytes;
+	unsigned char* pPix = (unsigned char*)malloc(totalBytes);
+	png_bytepp pRows = (png_bytepp)malloc((size_t)h * sizeof(png_bytep));
+	pixels = pPix;
+	rows = pRows;
+	if (!pPix || !pRows) {
+		free(pRows);
+		free(pPix);
+		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+		outOfMemory = true;
+		return NULL;
+	}
+	for (unsigned int j = 0; j < h; j++) {
+		pRows[j] = pPix + (size_t)j * rowbytes;
+	}
+
+	png_uint_32 exif_size = 0;
+	png_bytep exif = NULL;
+	png_get_eXIf_1(png_ptr, info_ptr, &exif_size, &exif);
+
+	png_read_image(png_ptr, pRows);
+
+	if (exif_size == 0) {
+		png_get_eXIf_1(png_ptr, info_ptr, &exif_size, &exif);
+	}
+	if (exif_size > 8 && exif_size < 65528 && exif != NULL) {
+		exif_chunk = malloc(exif_size + 10);
+		if (exif_chunk != NULL) {
+			memcpy(exif_chunk, "\xFF\xE1\0\0Exif\0\0", 10);
+			*((unsigned short*)exif_chunk + 1) = _byteswap_ushort((unsigned short)(exif_size + 8));
+			memcpy((uint8_t*)exif_chunk + 10, exif, exif_size);
+		}
+	}
+
+	free(pRows);
+	png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+	widthOut = (int)w;
+	heightOut = (int)h;
+	nchannelsOut = (int)ch;
+	return pPix;
+}
+
 void* PngReader::ReadImage(int& width,
 	int& height,
 	int& nchannels,
@@ -309,6 +436,12 @@ void* PngReader::ReadImage(int& width,
 	size_t sizebytes)
 {
 	exif_chunk = NULL;
+	if (!cache.buffer && !HasAcTLChunk(buffer, sizebytes)) {
+		has_animation = false;
+		frame_count = 1;
+		frame_time = 0;
+		return ReadStaticPngFast(buffer, sizebytes, width, height, nchannels, exif_chunk, outOfMemory);
+	}
 	if (!cache.buffer) {
 		if (sizebytes < 8)
 			return NULL;

@@ -25,15 +25,15 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/startup-chart-dark.png">
-  <img src="docs/images/startup-chart-light.png" alt="Startup time: Lucid Viewer 96, 150 and 468 ms; JPEGView 98, 240 and 626 ms; Windows Photos 379, 539 and 881 ms; ImageGlass 602, 649 and 879 ms for a 2 MP JPEG, a 24 MP JPEG and a 24 MP PNG">
+  <img src="docs/images/startup-chart-light.png" alt="Startup time: Lucid Viewer 84, 137 and 416 ms; JPEGView 98, 240 and 626 ms; Windows Photos 379, 539 and 881 ms; ImageGlass 602, 649 and 879 ms for a 2 MP JPEG, a 24 MP JPEG and a 24 MP PNG">
 </picture>
 
 | | **Lucid Viewer 1.3** | JPEGView 1.3.46 | Windows Photos | ImageGlass 10 |
 |---|:-:|:-:|:-:|:-:|
-| 2 MP JPEG on screen | **96 ms** | 98 ms | 379 ms | 602 ms |
-| 24 MP JPEG on screen | **150 ms** | 240 ms | 539 ms | 649 ms |
-| 24 MP PNG on screen | **468 ms** | 626 ms | 881 ms | 879 ms |
-| Memory with the 24 MP JPEG open | **103 MB** | 177 MB | 419 MB | 695 MB |
+| 2 MP JPEG on screen | **84 ms** | 98 ms | 379 ms | 602 ms |
+| 24 MP JPEG on screen | **137 ms** | 240 ms | 539 ms | 649 ms |
+| 24 MP PNG on screen | **416 ms** | 626 ms | 881 ms | 879 ms |
+| Memory with the 24 MP JPEG open | **102 MB** | 177 MB | 419 MB | 695 MB |
 | Size on disk | **12 MB** (5.5 MB installer) | – | 881 MB | 103 MB |
 
 Lucid Viewer keeps the image pipeline of JPEGView: decoding with libjpeg-turbo, resampling with AVX2 on all CPU cores.

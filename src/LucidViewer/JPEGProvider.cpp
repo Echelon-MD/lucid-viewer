@@ -66,6 +66,12 @@ CJPEGProvider::~CJPEGProvider(void) {
 	}
 }
 
+void CJPEGProvider::PrefetchStartupFile(LPCTSTR strFileName, const CProcessParams& processParams) {
+	if (strFileName != NULL && strFileName[0] != 0 && FindRequest(strFileName, 0) == NULL) {
+		StartNewRequest(strFileName, 0, processParams);
+	}
+}
+
 CJPEGImage* CJPEGProvider::RequestImage(CFileList* pFileList, EReadAheadDirection eDirection,
                                         LPCTSTR strFileName, int nFrameIndex, const CProcessParams & processParams,
                                         bool& bOutOfMemory, bool& bExceptionError) {

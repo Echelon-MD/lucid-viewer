@@ -76,6 +76,8 @@
 #include <wincrypt.h>
 #pragma comment(lib, "crypt32.lib")
 #include "StartupTrace.h"
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
 #include "ScreenCapture.h"
 #include "SettingsEditor.h"
 #include <propsys.h>
@@ -419,6 +421,9 @@ void CMainDlg::SetStartupInfo(LPCTSTR sStartupFile, int nAutostartSlideShow, Hel
 LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam*/, BOOL& /*bHandled*/) {	
 	StartupTrace::Mark("OnInitDialog");
 	StartupTrace::HookMessages();
+	// The main image canvas has no text inputs; detaching IME avoids ~11 ms WM_IME_SYSTEM startup overhead
+	// while keeping IME fully active in child/modal dialogs (Command Palette, Settings, Add Text).
+	::ImmAssociateContext(m_hWnd, NULL);
 	UpdateWindowTitle();
 
 	// set the scaling of the screen (DPI) compared to 96 DPI (design value)
@@ -441,6 +446,22 @@ LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 	::SetWindowPos(m_hWnd, HWND_TOP, m_monitorRect.left, m_monitorRect.top, m_monitorRect.Width(), m_monitorRect.Height(),
 		SWP_NOZORDER | SWP_NOCOPYBITS | SWP_NOACTIVATE | SWP_NOREDRAW);
 	m_clientRect = m_bFullScreenMode ? m_monitorRect : CMultiMonitorSupport::GetDefaultClientRectInWindowMode(sp.AutoFullScreen());
+
+	// Create worker pool & JPEGProvider early and kick off startup file decode in parallel with panel creation and folder scan
+	CProcessingThreadPool::This().CreateThreadPoolThreads();
+	m_pJPEGProvider = new CJPEGProvider(m_hWnd, ComputeDecodeThreadCount(), READ_AHEAD_BUFFERS);
+	if (!m_sStartupFile.IsEmpty()) {
+		DWORD dwAttr = ::GetFileAttributes(m_sStartupFile);
+		if (dwAttr != INVALID_FILE_ATTRIBUTES && (dwAttr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+			LPCTSTR sExt = ::PathFindExtension(m_sStartupFile);
+			if (sExt == NULL || (_tcsicmp(sExt, _T(".txt")) != 0 && _tcsicmp(sExt, _T(".lst")) != 0)) {
+				TCHAR szFull[MAX_PATH * 2] = { 0 };
+				if (::GetFullPathName(m_sStartupFile, MAX_PATH * 2, szFull, NULL) > 0) {
+					m_pJPEGProvider->PrefetchStartupFile(szFull, CreateProcessParams(!m_bFullScreenMode));
+				}
+			}
+		}
+	}
 
 	// Create image processing panel at bottom of screen
 	m_pImageProcPanelCtl = new CImageProcPanelCtl(this, m_pImageProcParams, &m_bLDC, &m_bAutoContrast);
@@ -497,11 +518,7 @@ LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 	m_pFileList->SetNavigationMode(sp.Navigation());
 
 	StartupTrace::Mark("file list read");
-	// create thread pool for processing requests on multiple CPU cores
-	CProcessingThreadPool::This().CreateThreadPoolThreads();
-
-	// create JPEG provider and request first image - do no processing yet if not in fullscreen mode (as we do not know the size yet)
-	m_pJPEGProvider = new CJPEGProvider(m_hWnd, ComputeDecodeThreadCount(), READ_AHEAD_BUFFERS);	
+	// request first image (already decoding in background if prefetched above) - do no processing yet if not in fullscreen mode
 	m_pCurrentImage = m_pJPEGProvider->RequestImage(m_pFileList, CJPEGProvider::FORWARD,
 		m_pFileList->Current(), 0, CreateProcessParams(!m_bFullScreenMode), m_bOutOfMemoryLastImage, m_bExceptionErrorLastImage);
 	StartupTrace::Mark("image requested");
@@ -576,6 +593,10 @@ LRESULT CMainDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lParam
 	}
 
 	this->Invalidate(FALSE);
+	if (m_pCurrentImage != NULL) {
+		// Flush the first photo frame synchronously before entering the message loop so LowQ never races with WM_TIMER
+		this->UpdateWindow();
+	}
 
 	this->DragAcceptFiles();
 	::SetProp(m_hWnd, MAIN_WINDOW_PROP, (HANDLE)1); // found by a second instance (single instance mode)
@@ -4210,7 +4231,7 @@ void CMainDlg::GotoImage(EImagePosition ePos, int nFlags) {
 			IsAdjustWindowToImage() ? Helpers::ZM_FitToScreenNoZoom : (m_isUserFitToScreen ? m_autoZoomFitToScreen : GetAutoZoomMode()), m_dZoom);
 		CSize expectedClip(min(m_clientRect.Width(), expectedSize.cx), min(m_clientRect.Height(), expectedSize.cy));
 		if (m_pCurrentImage->DIBWidth() != expectedClip.cx || m_pCurrentImage->DIBHeight() != expectedClip.cy) {
-			StartLowQTimer(1);
+			StartLowQTimer(25);
 		}
 	}
 
