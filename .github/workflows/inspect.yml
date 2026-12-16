@@ -9,33 +9,100 @@ permissions:
   actions: read
 
 jobs:
-  inspect:
-    runs-on: ubuntu-24.04
+  windows:
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Download the setup exactly as the user downloaded it (run 49870982213)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download 49870982213 -R Echelon-MD/lucid-viewer -n Kurulum-LucidViewer-x64 -D dl
-          find dl -type f -exec ls -l {} \;
-          cat dl/SHA256SUMS.txt
-          sha256sum dl/installer/Output/*.exe
-          echo "expected 47ef3737f8158e2bec54149eae67c4cb96ecd2037b941a86622e322f5d55f825"
-      - name: Unpack the setup and list what it installs
+          $h = (Get-FileHash dl\installer\Output\LucidViewer-1.3.0-Setup-x64.exe).Hash.ToLower()
+          "sha256 $h"
+          if ($h -ne "47ef3737f8158e2bec54149eae67c4cb96ecd2037b941a86622e322f5d55f825") { throw "not the user's file" }
+          $s = Get-AuthenticodeSignature dl\installer\Output\LucidViewer-1.3.0-Setup-x64.exe
+          "setup signature: $($s.Status)"
+      - name: Microsoft Defender scan of the setup
+        shell: pwsh
         run: |
-          sudo apt-get install -y -q innoextract clamav > /dev/null
-          innoextract --version | head -1
-          innoextract -s -e -d x dl/installer/Output/*.exe
-          innoextract -l dl/installer/Output/*.exe | sed 's/^ *- //' | head -150
+          $mp = Get-ChildItem "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" | Select-Object -First 1
+          & $mp.FullName -SignatureUpdate | Select-Object -Last 1
+          & $mp.FullName -Scan -ScanType 3 -File (Resolve-Path dl).Path -DisableRemediation
+          "exit: $LASTEXITCODE (0 = nothing found)"
+      - name: Install silently, record what changed
+        shell: pwsh
+        run: |
+          $before = Get-ChildItem HKLM:\SOFTWARE, HKCU:\SOFTWARE | Select-Object -ExpandProperty Name
+          $runBefore = (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run, HKLM:\Software\Microsoft\Windows\CurrentVersion\Run -ErrorAction SilentlyContinue | Out-String)
+          $tasksBefore = (Get-ScheduledTask).TaskName
+          $svcBefore = (Get-Service).Name
+          $p = Start-Process dl\installer\Output\LucidViewer-1.3.0-Setup-x64.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=$env:TEMP\setup.log" -Wait -PassThru
+          "setup exit code: $($p.ExitCode)"
+          $dir = "$env:ProgramFiles\Lucid Viewer"
+          "installed to: $dir  ($((Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Count) files, $([math]::Round((Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Sum/1MB)) MB)"
+          Get-ChildItem $dir -Recurse -File | ForEach-Object { "  " + $_.FullName.Substring($dir.Length + 1) + "  " + [math]::Round($_.Length/1KB) + " KB" }
+          "--- new registry keys under SOFTWARE:"
+          Compare-Object $before (Get-ChildItem HKLM:\SOFTWARE, HKCU:\SOFTWARE | Select-Object -ExpandProperty Name) | ForEach-Object { "  " + $_.InputObject }
+          "--- autostart entries (Run keys) after install:"
+          Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run, HKLM:\Software\Microsoft\Windows\CurrentVersion\Run -ErrorAction SilentlyContinue | Out-String
+          "--- new scheduled tasks: $(Compare-Object $tasksBefore (Get-ScheduledTask).TaskName | ForEach-Object InputObject)"
+          "--- new services: $(Compare-Object $svcBefore (Get-Service).Name | ForEach-Object InputObject)"
+          "--- firewall rules mentioning the app: $(Get-NetFirewallApplicationFilter | Where-Object Program -like '*Lucid*' | Measure-Object | ForEach-Object Count)"
+          "--- setup log lines about downloads/internet:"
+          Select-String -Path "$env:TEMP\setup.log" -Pattern "http|download|internet" | Select-Object -First 10 | ForEach-Object { "  " + $_.Line }
       - name: Every program file - signature, network functions, protections, web addresses
+        shell: pwsh
         run: |
-          pip install --quiet pefile
-          python3 inspect.py x
+          python -m pip install --quiet pefile
+          python inspect.py "$env:ProgramFiles\Lucid Viewer"
+          "--- Microsoft signatures of the bundled Visual C++ runtime:"
+          Get-ChildItem "$env:ProgramFiles\Lucid Viewer\*.dll" | Where-Object Name -match '^(msvcp|vcruntime|concrt|vccorlib)' | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "  $($_.Name): $($s.Status) $($s.SignerCertificate.Subject)" }
+      - name: Run the program and watch its network connections
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object Drawing.Bitmap 800, 600; $g = [Drawing.Graphics]::FromImage($bmp); $g.Clear([Drawing.Color]::SteelBlue); $bmp.Save("$env:TEMP\t.png"); $g.Dispose(); $bmp.Dispose()
+          $exe = "$env:ProgramFiles\Lucid Viewer\LucidViewer.exe"
+          $p = Start-Process $exe -ArgumentList "`"$env:TEMP\t.png`"" -PassThru
+          $seen = @()
+          foreach ($i in 1..20) {
+            Start-Sleep -Milliseconds 500
+            $ids = @(Get-Process LucidViewer -ErrorAction SilentlyContinue | ForEach-Object Id)
+            if ($ids) {
+              $seen += Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess } | ForEach-Object { "TCP $($_.RemoteAddress):$($_.RemotePort) $($_.State)" }
+              $seen += Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess } | ForEach-Object { "UDP $($_.LocalAddress):$($_.LocalPort)" }
+            }
+          }
+          "processes of the app while open: $((Get-Process LucidViewer -ErrorAction SilentlyContinue | Measure-Object).Count)"
+          "network connections seen in 10 seconds: $(($seen | Sort-Object -Unique | Measure-Object).Count)"
+          $seen | Sort-Object -Unique
+          Get-Process LucidViewer -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: Uninstall and check that nothing is left
+        shell: pwsh
+        run: |
+          $u = Get-ChildItem "$env:ProgramFiles\Lucid Viewer\unins*.exe" | Select-Object -First 1
+          $p = Start-Process $u.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
+          Start-Sleep 5
+          "uninstall exit code: $($p.ExitCode)"
+          "program folder left: $(Test-Path "$env:ProgramFiles\Lucid Viewer")"
+          "autostart left: $((Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -ErrorAction SilentlyContinue | Out-String) -match 'Lucid')"
+
+  clamav:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download the setup (run 49870982213)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49870982213 -R Echelon-MD/lucid-viewer -n Kurulum-LucidViewer-x64 -D dl
+          sha256sum dl/installer/Output/*.exe
       - name: Second antivirus (ClamAV, updated signatures)
         run: |
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q clamav > /dev/null
           sudo systemctl stop clamav-freshclam 2>/dev/null || true
           sudo freshclam --quiet || sudo freshclam
-          clamscan -r --infected --scan-archive=yes dl x | tail -15
+          clamscan -r --scan-archive=yes --max-filesize=400M --max-scansize=1000M dl | tail -12
