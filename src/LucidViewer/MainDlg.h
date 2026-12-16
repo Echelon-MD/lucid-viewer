@@ -505,6 +505,7 @@ private:
 	void EditTags();
 	void FilterByTag();
 	void ShowOnMap();
+	void OpenInStudio();
 	void SetAsLockScreen();
 	void PickColorAt(int nX, int nY);
 	// text of the image (OCR), the words are selected with the mouse
@@ -556,6 +557,7 @@ private:
 	HMENU CreateRatingMenu();
 	// After the settings window: reads the settings again and applies what can be applied without restart
 	void ApplyChangedSettings(const std::vector<CString>& changedKeys, bool bKeyMapChanged);
+	void ApplyThemeChange(); // accent color, background tone or theme changed: repaint everything
 	CString m_sMetadataFile; // file of the cached metadata
 	std::vector<Metadata::CEntry> m_metadata;
 	LPCTSTR GetMetadataFileName(); // current file if metadata can be read from it, else NULL

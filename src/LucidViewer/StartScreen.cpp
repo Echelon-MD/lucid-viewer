@@ -582,6 +582,7 @@ void CStartScreen::Paint(HDC hDC, const CRect& clientRect) {
 			RectF(x0, y + S(44), fWidth, (REAL)S(22)));
 		struct { wchar_t Glyph; LPCTSTR Text; } buttons[] = {
 			{ 0xE8E5, _T("Open file") }, { 0xE8B7, _T("Open folder") }, { 0xE77F, _T("Paste") }, { 0xE722, _T("Screenshot") },
+			{ 0xE8B9, _T("New collage") }, { 0xE70F, _T("Editor") },
 		};
 		const int nButtons = sizeof(buttons) / sizeof(buttons[0]);
 		float buttonWidths[nButtons];
@@ -1008,8 +1009,8 @@ CStartScreen::CResult CStartScreen::OnClick(int nX, int nY) {
 	CHit hit = *pHit;
 	switch (hit.Kind) {
 		case HIT_BUTTON: {
-			EAction actions[] = { ACTION_OPEN_DIALOG, ACTION_OPEN_FOLDER, ACTION_PASTE, ACTION_SCREENSHOT };
-			if (hit.Index >= 0 && hit.Index < 4) result.Action = actions[hit.Index];
+			EAction actions[] = { ACTION_OPEN_DIALOG, ACTION_OPEN_FOLDER, ACTION_PASTE, ACTION_SCREENSHOT, ACTION_COLLAGE, ACTION_EDITOR };
+			if (hit.Index >= 0 && hit.Index < 6) result.Action = actions[hit.Index];
 			break;
 		}
 		case HIT_QUICK_FOLDER:

@@ -24,6 +24,7 @@
 #include <math.h>
 #include <map>
 #include <process.h>
+#include "ClipboardPrivacy.h"
 
 // Sizes in pixels at 96 DPI
 static const int MENUBAR_HEIGHT = 28; // classic first row: menu titles
@@ -1542,6 +1543,7 @@ void CWindowChrome::ExecuteSideHit(const CSideHit& hit, CPoint ptWindow, bool bD
 						::GlobalUnlock(hText);
 						::SetClipboardData(CF_UNICODETEXT, hText);
 					}
+					ExcludeFromCloudClipboard();
 					::CloseClipboard();
 					ShowMessage(CNLS::GetString(_T("The value was copied to the clipboard.")));
 				}

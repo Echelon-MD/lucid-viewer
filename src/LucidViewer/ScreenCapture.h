@@ -4,7 +4,8 @@
 // It runs in its own process: once (/capture, /capturetext) or resident in the notification area with global hotkeys (/tray).
 namespace ScreenCapture {
 
-	enum EMode { MODE_CAPTURE, MODE_TEXT };
+	// MODE_INSTANT: the whole screen is saved at once, without the overlay (for games: no window takes the focus)
+	enum EMode { MODE_CAPTURE, MODE_TEXT, MODE_INSTANT };
 
 	// True if the command line starts the screenshot tool (/tray, /capture, /capturetext)
 	bool IsCommandLine(LPCTSTR sCommandLine);

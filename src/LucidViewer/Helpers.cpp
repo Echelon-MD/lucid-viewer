@@ -1135,6 +1135,12 @@ bool IsDllAvailable(LPCTSTR sDllName) {
 #if defined(_M_ARM64)
 	return true; // imported directly, the program does not start without them
 #else
+#if defined(LUCID_VCPKG_LIBS)
+	// x64 uses the vcpkg builds, two of them have other file names. They are still delay loaded: the program
+	// starts fast and only loads JPEG XL, HEIF, AVIF, RAW or color management when such a file is opened.
+	if (_tcsicmp(sDllName, _T("jxl_dec.dll")) == 0) sDllName = _T("jxl.dll");
+	else if (_tcsicmp(sDllName, _T("libraw.dll")) == 0) sDllName = _T("raw_r.dll");
+#endif
 	// several image load threads may ask at the same time
 	static std::mutex lock;
 	static std::map<CString, bool> results;

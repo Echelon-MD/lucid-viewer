@@ -52,6 +52,14 @@ echo ~ ErrorLevel: %ErrorLevel%
 
 
 REM ----------- COPY DLL FILES -----------
+REM x64 (Lucid Viewer): all libraries are built from source by vcpkg (tools\offline\prepare.ps1), their
+REM DLLs and the Visual C++ runtime are in deps\x64\bin. No prebuilt library of the repository is used.
+IF /I "%PLATFORM_ARCHITECTURE%" EQU "X64VCPKG" (
+	echo + XCopy x64 DLLs of vcpkg ...
+	xcopy "%PROJECT_DIR%..\..\deps\x64\bin\*.dll" "%OUT_DIR_FULL_PATH%" /Y /D
+	exit /b 0
+)
+
 REM ARM64: the libraries are built by vcpkg (CI), their DLLs are in deps\arm64\bin
 IF /I "%PLATFORM_ARCHITECTURE%" EQU "ARM64" (
 	echo + XCopy ARM64 DLLs of vcpkg ...

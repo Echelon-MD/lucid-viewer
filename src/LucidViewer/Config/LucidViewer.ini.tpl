@@ -225,6 +225,14 @@ ScreenshotTextHotkey=Shift+PrintScreen
 ; clipboard) and the start screen of the viewer shows them in a row.
 ScreenshotHistory=false
 
+; With more than one monitor every screenshot also saves each monitor as its own PNG in full resolution
+; (folder Ekranlar in the screenshot folder). true or false
+ScreenshotSaveMonitors=true
+
+; Saves the whole screen at once without the selection overlay, nothing takes the focus (for games).
+; Empty: off
+ScreenshotInstantHotkey=Ctrl+PrintScreen
+
 ; Language of the text recognition (OCR), e.g. tr or en-US. The language must be installed in Windows.
 ; Empty: the language of a non English keyboard layout, else the Windows display language.
 OcrLanguage=

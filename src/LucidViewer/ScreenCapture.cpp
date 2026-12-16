@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 #include "resource.h"
 #include "ScreenCapture.h"
+#include "Studio/Studio.h"
 #include "Annotations.h"
 #include "Ocr.h"
 #include "NLS.h"
@@ -17,6 +18,7 @@
 #include <shellapi.h>
 #include <vector>
 #include <string>
+#include "ClipboardPrivacy.h"
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -151,6 +153,7 @@ static bool CopyTextToClipboard(HWND hWnd, const CString& sText) {
 		::GlobalUnlock(hText);
 		::SetClipboardData(CF_UNICODETEXT, hText);
 	}
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 	return hText != NULL;
 }
@@ -188,6 +191,7 @@ static bool CopyPixelsToClipboard(HWND hWnd, const std::vector<DWORD>& pixels, i
 	}
 	::EmptyClipboard();
 	::SetClipboardData(CF_DIB, hMem);
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 	return true;
 }
@@ -794,7 +798,7 @@ static bool CaptureScreen(CScreen& screen) {
 
 class COverlay {
 public:
-	enum EResult { RESULT_NONE, RESULT_OCR, RESULT_PIN };
+	enum EResult { RESULT_NONE, RESULT_OCR, RESULT_PIN, RESULT_EDIT };
 
 	COverlay(CScreen& screen, EMode eMode);
 	~COverlay();
@@ -805,7 +809,7 @@ public:
 
 private:
 	enum EButton { BTN_PEN = 1, BTN_HIGHLIGHTER, BTN_LINE, BTN_ARROW, BTN_RECTANGLE, BTN_ELLIPSE, BTN_FILLED_RECT, BTN_TEXT, BTN_PIXELATE, BTN_BLUR, BTN_STEP, BTN_COLOR, BTN_WIDTH, BTN_UNDO,
-		BTN_OCR, BTN_PIN, BTN_OPEN, BTN_SAVE, BTN_COPY, BTN_CLOSE, BTN_COPY_TEXT, BTN_SWATCH };
+		BTN_OCR, BTN_PIN, BTN_OPEN, BTN_SAVE, BTN_COPY, BTN_CLOSE, BTN_COPY_TEXT, BTN_SWATCH, BTN_EDIT };
 	enum EDrag { DRAG_NONE, DRAG_NEW, DRAG_MOVE, DRAG_RESIZE, DRAG_DRAW, DRAG_TEXT };
 	struct CTextWord {
 		CRect Rect; // screen bitmap coordinates
@@ -1019,7 +1023,7 @@ COverlay::EResult COverlay::Run(std::vector<DWORD>& cropPixels, int& nCropWidth,
 		::TranslateMessage(&msg);
 		::DispatchMessage(&msg);
 	}
-	if (m_eResult == RESULT_OCR || m_eResult == RESULT_PIN) {
+	if (m_eResult == RESULT_OCR || m_eResult == RESULT_PIN || m_eResult == RESULT_EDIT) {
 		GetCrop(cropPixels, nCropWidth, nCropHeight);
 	}
 	::DestroyWindow(m_hWnd);
@@ -1169,6 +1173,7 @@ void COverlay::Layout() {
 	}
 	if (m_eMode == MODE_CAPTURE) {
 		actions.push_back({ BTN_PIN, 0xE718, _T("Pin"), _T("Pin to screen (Ctrl+P)") });
+		actions.push_back({ BTN_EDIT, 0, _T("Edit"), _T("Edit the selection: blur, erase, text, QR, adjustments (Ctrl+E)") });
 		actions.push_back({ BTN_OPEN, 0xE8E5, _T("O"), _T("Open in Lucid Viewer") });
 		actions.push_back({ BTN_SAVE, 0xE74E, _T("S"), _T("Save (Ctrl+S)") });
 		actions.push_back({ BTN_COPY, 0xE8C8, _T("C"), _T("Copy (Ctrl+C)") });
@@ -1683,6 +1688,7 @@ void COverlay::OnButton(EButton eButton, int nIndex) {
 			CopySelectedText();
 			return;
 		case BTN_PIN: Close(RESULT_PIN); return;
+		case BTN_EDIT: Close(RESULT_EDIT); return;
 		case BTN_OPEN: OpenInViewer(); return;
 		case BTN_SAVE: Save(); return;
 		case BTN_COPY: Copy(); return;
@@ -1962,6 +1968,8 @@ void COverlay::OnKeyDown(UINT nKey) {
 		Save();
 	} else if (bCtrl && nKey == 'P' && m_eMode == MODE_CAPTURE) {
 		Close(RESULT_PIN);
+	} else if (bCtrl && nKey == 'E' && m_eMode == MODE_CAPTURE) {
+		Close(RESULT_EDIT);
 	} else if (bCtrl && nKey == 'Z') {
 		m_annotations.Undo();
 		::InvalidateRect(m_hWnd, &m_selection, FALSE);
@@ -2456,11 +2464,27 @@ static void RunCapture(EMode eMode, bool bWaitForToast, int nDelaySeconds = 0) {
 		CPerMonitorDpiScope dpiScope;
 		CScreen screen;
 		if (CaptureScreen(screen)) {
+			// every monitor also as its own file, full resolution and lossless (in the background)
+			if (screen.Monitors.size() > 1 && CSettingsProvider::This().ScreenshotSaveMonitors()) {
+				std::vector<RECT> monitors(screen.Monitors.begin(), screen.Monitors.end());
+				Studio::SaveMonitorsAsync((const uint32_t*)screen.Pixels, screen.Width, screen.Height, monitors, std::wstring((LPCTSTR)GetScreenshotFolder()) + L"\\Ekranlar");
+			}
+			if (eMode == MODE_INSTANT) {
+				// no overlay: nothing takes the focus from a game
+				std::vector<DWORD> all(screen.Pixels, screen.Pixels + (size_t)screen.Width * screen.Height);
+				CString sFile = GetNewScreenshotPath(_T("png"));
+				bool bSaved = SavePixels(sFile, all, screen.Width, screen.Height);
+				ShowToast(bSaved ? CNLS::GetString(_T("The screenshot was saved.")) : CNLS::GetString(_T("Error writing file to disk!")), bWaitForToast);
+				s_bRunning = false;
+				return;
+			}
 			COverlay overlay(screen, eMode);
 			std::vector<DWORD> pixels;
 			int nWidth = 0, nHeight = 0;
 			COverlay::EResult eResult = overlay.Run(pixels, nWidth, nHeight);
-			if (eResult == COverlay::RESULT_PIN && nWidth > 0 && nHeight > 0) {
+			if (eResult == COverlay::RESULT_EDIT && nWidth > 0 && nHeight > 0) {
+				Studio::RunEditor(NULL, (const uint32_t*)pixels.data(), nWidth, nHeight, std::wstring(L"Ekran g\u00f6r\u00fcnt\u00fcs\u00fc"));
+			} else if (eResult == COverlay::RESULT_PIN && nWidth > 0 && nHeight > 0) {
 				CPoint ptOrigin = overlay.SelectionScreenOrigin();
 				ShowPinnedWindow(pixels, nWidth, nHeight, ptOrigin, bWaitForToast);
 			} else if (eResult == COverlay::RESULT_OCR && nWidth > 0 && nHeight > 0) {
@@ -2495,6 +2519,7 @@ static void RunCapture(EMode eMode, bool bWaitForToast, int nDelaySeconds = 0) {
 			}
 		}
 	}
+	// the monitor files are still written in the background; the next screenshot can start at once
 	s_bRunning = false;
 }
 
@@ -2504,18 +2529,18 @@ static void RunCapture(EMode eMode, bool bWaitForToast, int nDelaySeconds = 0) {
 
 static const UINT WM_TRAY_NOTIFY = WM_APP + 1;
 static const UINT WM_TRAY_CAPTURE = WM_APP + 2;
-static const int HOTKEY_CAPTURE = 1, HOTKEY_TEXT = 2;
+static const int HOTKEY_CAPTURE = 1, HOTKEY_TEXT = 2, HOTKEY_INSTANT = 3;
 static const int TRAY_CAPTURE = 1, TRAY_TEXT = 2, TRAY_FOLDER = 3, TRAY_AUTOSTART = 4, TRAY_KEYBOARD_SETTINGS = 5, TRAY_EXIT = 6, TRAY_CAPTURE_3 = 7, TRAY_CAPTURE_5 = 8;
 static const LPCTSTR RUN_KEY = _T("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 static const LPCTSTR RUN_VALUE = _T("Lucid Viewer Screenshot");
 static UINT s_nTaskbarCreated = 0;
-static CString s_sHotkeyText[3];
+static CString s_sHotkeyText[4];
 
 // Low-level keyboard hook for reliable hotkeys inside fullscreen games (where WM_HOTKEY is often suppressed)
 static HHOOK s_hKeyHook = NULL;
 static HWND s_hTrayWnd = NULL;
-static UINT s_hookMod[3] = { 0, 0, 0 };
-static UINT s_hookKey[3] = { 0, 0, 0 };
+static UINT s_hookMod[4] = { 0, 0, 0, 0 };
+static UINT s_hookKey[4] = { 0, 0, 0, 0 };
 static ULONGLONG s_nLastHotkeyTriggerTick = 0;
 
 static bool MatchesCurrentModifiers(UINT nExpectedMod) {
@@ -2532,12 +2557,12 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
 		const KBDLLHOOKSTRUCT* pkb = (const KBDLLHOOKSTRUCT*)lParam;
 		if ((pkb->flags & LLKHF_INJECTED) == 0) {
 			// Check Text hotkey first (e.g. Shift+PrintScreen) before plain PrintScreen
-			for (int nId = HOTKEY_TEXT; nId >= HOTKEY_CAPTURE; nId--) {
+			for (int nId = HOTKEY_INSTANT; nId >= HOTKEY_CAPTURE; nId--) {
 				if (s_hookKey[nId] != 0 && pkb->vkCode == s_hookKey[nId] && MatchesCurrentModifiers(s_hookMod[nId])) {
 					ULONGLONG nNow = ::GetTickCount64();
 					if (nNow - s_nLastHotkeyTriggerTick > 350) {
 						s_nLastHotkeyTriggerTick = nNow;
-						::PostMessage(s_hTrayWnd, WM_TRAY_CAPTURE, nId == HOTKEY_TEXT ? MODE_TEXT : MODE_CAPTURE, 0);
+						::PostMessage(s_hTrayWnd, WM_TRAY_CAPTURE, nId == HOTKEY_TEXT ? MODE_TEXT : nId == HOTKEY_INSTANT ? MODE_INSTANT : MODE_CAPTURE, 0);
 					}
 					return 1; // prevent game/Snipping Tool from swallowing or double-handling the key
 				}
@@ -2706,7 +2731,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM 
 			if (nNow - s_nLastHotkeyTriggerTick > 350) {
 				s_nLastHotkeyTriggerTick = nNow;
 				// the capture runs after this message, the hotkey message must return first
-				::PostMessage(hWnd, WM_TRAY_CAPTURE, wParam == HOTKEY_TEXT ? MODE_TEXT : MODE_CAPTURE, 0);
+				::PostMessage(hWnd, WM_TRAY_CAPTURE, wParam == HOTKEY_TEXT ? MODE_TEXT : wParam == HOTKEY_INSTANT ? MODE_INSTANT : MODE_CAPTURE, 0);
 			}
 			return 0;
 		}
@@ -2729,6 +2754,7 @@ static LRESULT CALLBACK TrayWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM 
 			AddTrayIcon(hWnd, false);
 			::UnregisterHotKey(hWnd, HOTKEY_CAPTURE);
 			::UnregisterHotKey(hWnd, HOTKEY_TEXT);
+			::UnregisterHotKey(hWnd, HOTKEY_INSTANT);
 			::PostQuitMessage(0);
 			return 0;
 	}
@@ -2756,13 +2782,13 @@ static int RunTray() {
 	RemoveLegacyTray();
 
 	s_hTrayWnd = hWnd;
-	s_hookMod[HOTKEY_CAPTURE] = s_hookMod[HOTKEY_TEXT] = 0;
-	s_hookKey[HOTKEY_CAPTURE] = s_hookKey[HOTKEY_TEXT] = 0;
+	s_hookMod[HOTKEY_CAPTURE] = s_hookMod[HOTKEY_TEXT] = s_hookMod[HOTKEY_INSTANT] = 0;
+	s_hookKey[HOTKEY_CAPTURE] = s_hookKey[HOTKEY_TEXT] = s_hookKey[HOTKEY_INSTANT] = 0;
 
-	CString sHotkeys[3] = { _T(""), CSettingsProvider::This().ScreenshotHotkey(), CSettingsProvider::This().ScreenshotTextHotkey() };
+	CString sHotkeys[4] = { _T(""), CSettingsProvider::This().ScreenshotHotkey(), CSettingsProvider::This().ScreenshotTextHotkey(), CSettingsProvider::This().ScreenshotInstantHotkey() };
 	CString sFailed;
 	bool bAnyParsed = false;
-	for (int nHotkey = HOTKEY_CAPTURE; nHotkey <= HOTKEY_TEXT; nHotkey++) {
+	for (int nHotkey = HOTKEY_CAPTURE; nHotkey <= HOTKEY_INSTANT; nHotkey++) {
 		s_sHotkeyText[nHotkey] = sHotkeys[nHotkey];
 		UINT nModifiers, nKey;
 		if (sHotkeys[nHotkey].IsEmpty()) continue;
@@ -2801,6 +2827,7 @@ static int RunTray() {
 		::TranslateMessage(&msg);
 		::DispatchMessage(&msg);
 	}
+	Studio::WaitMonitorSaves(); // monitor files still being written are finished before the program ends
 	::CloseHandle(hMutex);
 	return 0;
 }
@@ -2841,6 +2868,7 @@ int RunCommandLine(LPCTSTR sCommandLine) {
 	}
 	int nDelay = ParseDelayArgument(sCommandLine);
 	RunCapture(HasArgument(sCommandLine, _T("/capturetext")) ? MODE_TEXT : MODE_CAPTURE, true, nDelay);
+	Studio::WaitMonitorSaves(); // this process ends now: finish the monitor files first
 	return 0;
 }
 

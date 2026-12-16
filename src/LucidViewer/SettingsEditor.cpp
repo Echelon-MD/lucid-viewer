@@ -302,7 +302,7 @@ static const int ID_FIRST_CONTROL = 1000, ID_FIRST_RESET = 3000;
 // The first page shows the settings changed most often, in this order
 static const TCHAR* COMMON_CATEGORY = _T("Frequently used");
 static LPCTSTR s_commonKeys[] = {
-	_T("Language"), _T("ChromeTheme"), _T("UseSystemAccentColor"), _T("CompactToolbar"), _T("ClassicUI"),
+	_T("Language"), _T("ChromeTheme"), _T("AccentColor"), _T("BackgroundTone"), _T("CompactToolbar"), _T("ClassicUI"),
 	_T("ShowToolbar"), _T("ShowStatusBar"), _T("ShowSidePanel"), _T("ShowFilmstrip"), _T("SidePanelWidth"),
 	_T("SingleInstance"), _T("DefaultWindowRect"), _T("NavigateWithMouseWheel"), _T("BackgroundColor"), _T("HighQualityResampling"),
 	_T("JPEGSaveQuality"), _T("WEBPSaveQuality"), _T("DeleteConfirmation"), _T("ScreenshotHotkey"), _T("ScreenshotTextHotkey"),
@@ -1110,7 +1110,7 @@ static struct { LPCTSTR Name; LPCTSTR Text; } s_commandTexts[] = {
 	{ _T("IDM_GOTO_IMAGE"), _T("Go to image number...") }, { _T("IDM_COPY_BASE64"), _T("Copy as data URI (base64)") },
 	{ _T("IDM_SET_LOCK_SCREEN"), _T("Set as lock screen") }, { _T("IDM_PICK_COLOR"), _T("Pick color") },
 	{ _T("IDM_SORT_DATE_TAKEN"), _T("Sort by date taken") }, { _T("IDM_EDIT_TAGS"), _T("Edit tags...") },
-	{ _T("IDM_FILTER_BY_TAG"), _T("Filter by tag...") }, { _T("IDM_SHOW_ON_MAP"), _T("Show on map") },
+	{ _T("IDM_FILTER_BY_TAG"), _T("Filter by tag...") }, { _T("IDM_STUDIO_EDIT"), _T("Edit in Studio...") }, { _T("IDM_STUDIO_COLLAGE"), _T("New free collage...") },
 	{ _T("IDM_FOLDER_GRID"), _T("Thumbnails of the folder") }, { _T("IDM_TIMELINE"), _T("Timeline (by date taken)") },
 	{ _T("IDM_SEARCH_PHOTOS"), _T("Search photos...") },
 	{ _T("IDM_METADATA_CHOOSE_FIELDS"), _T("Choose metadata fields...") },

@@ -1,0 +1,8 @@
+corpus/
+crash-*
+leak-*
+timeout-*
+oom-*
+*.o
+fuzz_image
+regress_qr

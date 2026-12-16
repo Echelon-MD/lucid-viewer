@@ -58,11 +58,15 @@
   #define IniSection   "LucidViewer"
 #endif
 
-; AI models downloaded during setup
-#define BgModelUrl     "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx"
+; Offline build: the model is inside the setup, nothing is downloaded on the PC. The CI downloads it before ISCC
+; and checks the SHA-256 (build\models). Without the file the setup is built without the model component.
 #define BgModelFile    "u2net.onnx"
 #define BgModelSha256  "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491"
 #define BgModelSizeMB  "168"
+#define BgModelSource  AddBackslash(SourcePath) + "..\build\models\" + BgModelFile
+#if FileExists(BgModelSource)
+  #define HasBgModel
+#endif
 
 [Setup]
 AppId={{6A3E9F52-5C1B-4E7A-9C1D-7B2F4A8E0C31}
@@ -99,7 +103,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; Windows 10 1809: needed by Windows ML (background removal) and the C++/WinRT OCR code
 MinVersion=10.0.17763
 PrivilegesRequired=admin
-PrivilegesRequiredOverridesAllowed=dialog commandline
+; always into Program Files (only administrators can change the program and its DLLs there)
 AppMutex={#AppMutexes}
 CloseApplications=yes
 ChangesAssociations=yes
@@ -121,10 +125,10 @@ Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 [CustomMessages]
 en.CompMain=Lucid Viewer (required)
 tr.CompMain=Lucid Viewer (gerekli)
-en.CompModels=Optional AI models (downloaded during setup)
-tr.CompModels=İsteğe bağlı yapay zekâ modelleri (kurulum sırasında indirilir)
-en.CompBgRemove=Background removal model, U²-Net ({#BgModelSizeMB} MB download)
-tr.CompBgRemove=Arka plan kaldırma modeli, U²-Net ({#BgModelSizeMB} MB indirme)
+en.CompModels=Optional AI models (included, nothing is downloaded)
+tr.CompModels=İsteğe bağlı yapay zekâ modelleri (kurulumun içinde, hiçbir şey indirilmez)
+en.CompBgRemove=Background removal model, U²-Net ({#BgModelSizeMB} MB)
+tr.CompBgRemove=Arka plan kaldırma modeli, U²-Net ({#BgModelSizeMB} MB)
 en.TypeStandard=Standard installation
 tr.TypeStandard=Standart kurulum
 en.TypeFull=Full installation (with AI models)
@@ -181,8 +185,6 @@ en.LayoutMinimal=Minimal: only the photo, everything on the right-click menu and
 tr.LayoutMinimal=Sade: yalnızca fotoğraf, her şey sağ tık menüsünde ve klavyede
 en.RunDefaultApps=Open Windows settings to make Lucid Viewer the default photo viewer
 tr.RunDefaultApps=Lucid Viewer'ı varsayılan fotoğraf görüntüleyici yapmak için Windows ayarlarını aç
-en.DownloadFailed=The model could not be downloaded:%n%1%n%nSetup will continue. Lucid Viewer can download the model later, the first time you use the feature.
-tr.DownloadFailed=Model indirilemedi:%n%1%n%nKurulum devam edecek. Lucid Viewer modeli daha sonra, özelliği ilk kullandığınızda indirebilir.
 en.RemoveUserData=Do you also want to remove your Lucid Viewer settings, pinned photos, signature and downloaded models?
 tr.RemoveUserData=Lucid Viewer ayarlarınız, sabitlediğiniz fotoğraflar, imzanız ve indirilen modeller de silinsin mi?
 en.AppDescription=Fast image viewer and light editor.
@@ -195,8 +197,10 @@ Name: "custom";   Description: "{cm:TypeCustom}"; Flags: iscustom
 
 [Components]
 Name: "main";            Description: "{cm:CompMain}"; Types: standard full custom; Flags: fixed
-Name: "models";          Description: "{cm:CompModels}"; Types: full
-Name: "models\bgremove"; Description: "{cm:CompBgRemove}"; Types: full; ExtraDiskSpaceRequired: 175997641
+#ifdef HasBgModel
+Name: "models";          Description: "{cm:CompModels}"; Types: standard full
+Name: "models\bgremove"; Description: "{cm:CompBgRemove}"; Types: standard full
+#endif
 
 [Tasks]
 Name: "desktopicon";   Description: "{cm:TaskDesktop}";      GroupDescription: "{cm:GroupShortcuts}"
@@ -207,14 +211,23 @@ Name: "fileassoc";     Description: "{cm:TaskFileAssoc}";    GroupDescription: "
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.lib,*.exp,*.ilk,*.iobj,*.ipdb,*.log"; Flags: ignoreversion; Components: main
 Source: "..\docs\brand\LucidViewer.ico"; DestDir: "{app}"; Flags: ignoreversion; Components: main
-; Downloaded in NextButtonClick (wpReady), copied from the temporary folder
-Source: "{tmp}\{#BgModelFile}"; DestDir: "{app}\models"; Flags: external ignoreversion skipifsourcedoesntexist; Components: models\bgremove
+; licenses: the GPL and the licenses of every library, the model and the code from other projects
+Source: "..\COPYING.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion; Components: main
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion; Components: main
+Source: "..\packaging\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion; Components: main
+; the ARM64 build has no collected library licenses (vcpkg in CI), skip them there
+Source: "..\deps\{#Arch}\licenses\*"; DestDir: "{app}\licenses\libraries"; Flags: ignoreversion skipifsourcedoesntexist; Components: main
+#ifdef HasBgModel
+Source: "{#BgModelSource}"; DestDir: "{app}\models"; Flags: ignoreversion; Components: models\bgremove
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: startmenuicon
 Name: "{autodesktop}\{#AppName}";  Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
+; Crashes are never reported to Microsoft (Windows Error Reporting), also not the ones the program cannot catch
+Root: HKA; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"; ValueType: dword; ValueName: "{#AppExe}"; ValueData: 1; Flags: uninsdeletevalue
 ; Uninstall must not leave the tray tool in the Run key
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AutostartValue}"; ValueData: """{app}\{#AppExe}"" /tray"; Check: PrefOn(2); Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#AutostartValue}"; Flags: uninsdeletevalue dontcreatekey
@@ -264,7 +277,6 @@ Filename: "{app}\{#AppExe}"; Parameters: "/unregisterconvertmenu"; Flags: runhid
 
 [Code]
 var
-  DownloadPage: TDownloadWizardPage;
   PrefPage: TInputOptionWizardPage;
   ThemePage: TInputOptionWizardPage;
 
@@ -373,11 +385,6 @@ begin
     WritePreferences;
 end;
 
-function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
-begin
-  Result := True;
-end;
-
 procedure InitializeWizard;
 var
   Light, Minimal: Boolean;
@@ -418,37 +425,6 @@ begin
   ThemePage.CheckListBox.AddRadioButton(CustomMessage('LayoutFull'), '', 1, not Minimal, True, nil);
   ThemePage.CheckListBox.AddRadioButton(CustomMessage('LayoutMinimal'), '', 1, Minimal, True, nil);
 
-  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), @OnDownloadProgress);
-  DownloadPage.ShowBaseNameInsteadOfUrl := True;
-end;
-
-// The model is already there (earlier install, or downloaded by the program itself)
-function ModelPresent(const FileName: String): Boolean;
-begin
-  Result := FileExists(ExpandConstant('{app}\models\' + FileName)) or
-            FileExists(ExpandConstant('{localappdata}\{#AppDataName}\models\' + FileName)) or
-            FileExists(ExpandConstant('{localappdata}\JPEGView\models\' + FileName));
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if (CurPageID = wpReady) and WizardIsComponentSelected('models\bgremove') and not ModelPresent('{#BgModelFile}') then
-  begin
-    DownloadPage.Clear;
-    DownloadPage.Add('{#BgModelUrl}', '{#BgModelFile}', '{#BgModelSha256}');
-    DownloadPage.Show;
-    try
-      try
-        DownloadPage.Download;
-      except
-        if not DownloadPage.AbortedByUser then
-          SuppressibleMsgBox(FmtMessage(CustomMessage('DownloadFailed'), [GetExceptionMessage]), mbError, MB_OK, IDOK);
-      end;
-    finally
-      DownloadPage.Hide;
-    end;
-  end;
 end;
 
 function DefaultAppsUri(Param: String): String;

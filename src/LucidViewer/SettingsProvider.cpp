@@ -208,6 +208,8 @@ CSettingsProvider::CSettingsProvider(void) {
 		m_eChromeThemeMode = THEME_DARK;
 	}
 	m_bUseSystemAccentColor = GetBool(_T("UseSystemAccentColor"), false);
+	m_sAccentColor = GetString(_T("AccentColor"), m_bUseSystemAccentColor ? _T("system") : _T("blue"));
+	m_sBackgroundTone = GetString(_T("BackgroundTone"), _T("neutral"));
 	m_bCompactToolbar = GetBool(_T("CompactToolbar"), true);
 	m_bClassicUI = GetBool(_T("ClassicUI"), false);
 	m_sConvertCustomPresets = GetString(_T("ConvertCustomPresets"), _T(""));
@@ -220,6 +222,10 @@ CSettingsProvider::CSettingsProvider(void) {
 	m_bEscapeClosesWindow = GetBool(_T("EscapeClosesWindow"), false);
 	m_bShowStartScreen = GetBool(_T("ShowStartScreen"), true);
 	m_bScreenshotHistory = GetBool(_T("ScreenshotHistory"), false);
+	// with more than one monitor every monitor is also saved as its own PNG (ScreenshotFolder\Ekranlar)
+	m_bScreenshotSaveMonitors = GetBool(_T("ScreenshotSaveMonitors"), true);
+	// saves the whole screen at once without the overlay, for games
+	m_sScreenshotInstantHotkey = GetString(_T("ScreenshotInstantHotkey"), _T("Ctrl+PrintScreen"));
 	m_bRememberRecentFiles = GetBool(_T("RememberRecentFiles"), true);
 	m_bOpenLastImage = GetBool(_T("OpenLastImage"), false);
 	m_nMinDisplaySize = GetInt(_T("MinDisplaySize"), 600, 0, 4000);
@@ -344,7 +350,7 @@ CSettingsProvider::CSettingsProvider(void) {
 	m_bSkipFileOpenDialogOnStartup = GetBool(_T("SkipFileOpenDialogOnStartup"), false);
 
 	m_sLanguage = GetString(_T("Language"), _T("auto"));
-	m_sGPSMapProvider = GetString(_T("GPSMapProvider"), _T("https://opentopomap.org/#marker=15/{lat}/{lng}"));
+	m_sGPSMapProvider = GetString(_T("GPSMapProvider"), _T("")); // offline build: no web map
 
 	m_sACCExclude = GetString(_T("ACCExclude"), _T("")); 
 	m_sACCExclude.Replace(_T("%mydocuments%"), sMyDocumentsFolder);
@@ -624,6 +630,22 @@ void CSettingsProvider::SaveChromeThemeMode(EChromeThemeMode eMode) {
 	m_eChromeThemeMode = eMode;
 	LPCTSTR sVal = (eMode == THEME_AUTO) ? _T("auto") : (eMode == THEME_LIGHT ? _T("light") : _T("dark"));
 	WriteString(_T("ChromeTheme"), sVal);
+	m_bUserINIExists = true;
+}
+
+void CSettingsProvider::SaveAccentColor(LPCTSTR sKey) {
+	MakeSureUserINIExists();
+	m_sAccentColor = sKey;
+	m_bUseSystemAccentColor = false; // the older switch would override the choice
+	WriteString(_T("AccentColor"), sKey);
+	WriteBool(_T("UseSystemAccentColor"), false);
+	m_bUserINIExists = true;
+}
+
+void CSettingsProvider::SaveBackgroundTone(LPCTSTR sKey) {
+	MakeSureUserINIExists();
+	m_sBackgroundTone = sKey;
+	WriteString(_T("BackgroundTone"), sKey);
 	m_bUserINIExists = true;
 }
 

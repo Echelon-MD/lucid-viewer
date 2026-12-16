@@ -1402,3 +1402,35 @@ selected	seçili
 Pictures	Resimler
 Downloads	İndirilenler
 PDF	PDF
+Edit in Studio...	Düzenleyicide aç...
+New free collage...	Yeni serbest kolaj...
+Edit the selection: blur, erase, text, QR, adjustments (Ctrl+E)	Seçimi düzenle: bulanıklaştır, sil, yazı, QR, ayarlar (Ctrl+E)
+New collage	Yeni kolaj
+Editor	Düzenleyici
+Accent color	Vurgu rengi
+Background tone	Arka plan tonu
+Blue	Mavi
+Accent color: Blue	Vurgu rengi: Mavi
+Teal	Turkuaz
+Accent color: Teal	Vurgu rengi: Turkuaz
+Green	Yeşil
+Accent color: Green	Vurgu rengi: Yeşil
+Purple	Mor
+Accent color: Purple	Vurgu rengi: Mor
+Pink	Pembe
+Accent color: Pink	Vurgu rengi: Pembe
+Red	Kırmızı
+Accent color: Red	Vurgu rengi: Kırmızı
+Orange	Turuncu
+Accent color: Orange	Vurgu rengi: Turuncu
+Gold	Altın sarısı
+Accent color: Gold	Vurgu rengi: Altın sarısı
+Windows accent color	Windows vurgu rengi
+Neutral gray	Nötr gri
+Tinted with the accent color	Vurgu rengiyle tonlu
+Black	Siyah
+Accent color: Windows accent color	Vurgu rengi: Windows vurgu rengi
+Background tone: Neutral gray	Arka plan tonu: Nötr gri
+Background tone: Tinted with the accent color	Arka plan tonu: Vurgu rengiyle tonlu
+Background tone: Black	Arka plan tonu: Siyah
+Licenses of the libraries	Kütüphanelerin lisansları

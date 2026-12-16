@@ -25,27 +25,10 @@ static CString CreateGPSString(GPSCoordinate* latitude, GPSCoordinate* longitude
 	return CString(buff);
 }
 
-static CString CreateGPSURL(GPSCoordinate* latitude, GPSCoordinate* longitude) {
-	double lng = longitude->Degrees + longitude->Minutes / 60 + longitude->Seconds / (60 * 60);
-	if (_tcsicmp(longitude->GetReference(), _T("W")) == 0)
-		lng = -lng;
-
-	double lat = latitude->Degrees + latitude->Minutes / 60 + latitude->Seconds / (60 * 60);
-	if (_tcsicmp(latitude->GetReference(), _T("S")) == 0)
-		lat = -lat;
-
-	CString mapProvider = CSettingsProvider::This().GPSMapProvider();
-
-	const int BUFF_SIZE = 32;
-	TCHAR buffLat[BUFF_SIZE];
-	TCHAR buffLng[BUFF_SIZE];
-	_stprintf_s(buffLat, BUFF_SIZE, _T("%.5f"), lat);
-	_stprintf_s(buffLng, BUFF_SIZE, _T("%.5f"), lng);
-
-	mapProvider.Replace(_T("{lat}"), buffLat);
-	mapProvider.Replace(_T("{lng}"), buffLng);
-
-	return mapProvider;
+// Offline build: no web map link. The location stays visible as text, clicking it opens nothing
+// (an empty URL is not opened, CURLCtrl). "Copy location (GPS)" copies the coordinates.
+static CString CreateGPSURL(GPSCoordinate* /*latitude*/, GPSCoordinate* /*longitude*/) {
+	return CString();
 }
 
 CEXIFDisplayCtl::CEXIFDisplayCtl(CMainDlg* pMainDlg, CPanel* pImageProcPanel) : CPanelController(pMainDlg, false) {
@@ -138,8 +121,7 @@ void CEXIFDisplayCtl::FillEXIFDataDisplay() {
 			}
 			if (pEXIFReader->IsGPSInformationPresent()) {
 				CString sGPSLocation = CreateGPSString(pEXIFReader->GetGPSLatitude(), pEXIFReader->GetGPSLongitude());
-				m_pEXIFDisplay->SetGPSLocation(sGPSLocation, CreateGPSURL(pEXIFReader->GetGPSLatitude(), pEXIFReader->GetGPSLongitude()));
-				m_pEXIFDisplay->AddLine(CNLS::GetString(_T("Location:")), sGPSLocation, true);
+				(void)sGPSLocation; // location is not shown in this build
 				if (pEXIFReader->IsGPSAltitudePresent()) {
 					m_pEXIFDisplay->AddLine(CNLS::GetString(_T("Altitude (m):")), pEXIFReader->GetGPSAltitude(), 0);
 				}
@@ -181,8 +163,7 @@ void CEXIFDisplayCtl::FillEXIFDataDisplay() {
 			}
 			if (pRawMetaData->IsGPSInformationPresent()) {
 				CString sGPSLocation = CreateGPSString(pRawMetaData->GetGPSLatitude(), pRawMetaData->GetGPSLongitude());
-				m_pEXIFDisplay->SetGPSLocation(sGPSLocation, CreateGPSURL(pRawMetaData->GetGPSLatitude(), pRawMetaData->GetGPSLongitude()));
-				m_pEXIFDisplay->AddLine(CNLS::GetString(_T("Location:")), sGPSLocation, true);
+				(void)sGPSLocation; // location is not shown in this build
 				if (pRawMetaData->IsGPSAltitudePresent()) {
 					m_pEXIFDisplay->AddLine(CNLS::GetString(_T("Altitude (m):")), pRawMetaData->GetGPSAltitude(), 0);
 				}

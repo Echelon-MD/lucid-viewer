@@ -676,4 +676,95 @@
       <Filter>Resource Files</Filter>
     </ResourceCompile>
   </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Studio">
+      <UniqueIdentifier>{d673eb72-86f2-43ed-871e-9e2ef93378c7}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Studio\StudioCore.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioAdjust.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioRegions.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioQr.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioWin.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioText.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioUi.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioEditor.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioCollage.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioWarp.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\StudioMonitors.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="StudioHost.cpp">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\quirc\decode.c">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\quirc\identify.c">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\quirc\quirc.c">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="Studio\quirc\version_db.c">
+      <Filter>Studio</Filter>
+    </ClCompile>
+    <ClInclude Include="Studio\Studio.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioCore.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioAdjust.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioRegions.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioWarp.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioQr.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioWin.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioText.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\StudioUi.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="StudioHost.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\quirc\quirc.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+    <ClInclude Include="Studio\quirc\quirc_internal.h">
+      <Filter>Studio</Filter>
+    </ClInclude>
+  </ItemGroup>
 </Project>

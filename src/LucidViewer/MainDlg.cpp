@@ -84,6 +84,9 @@
 #include <propkey.h>
 #include <gdiplus.h>
 #include <process.h>
+#include "Studio/Studio.h"
+#include "ClipboardPrivacy.h"
+#include "ThemePresets.h"
 
 //////////////////////////////////////////////////////////////////////////////////////////////
 // Constants
@@ -1974,7 +1977,7 @@ LRESULT CMainDlg::OnContextMenu(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lParam,
 		InsertString(nPos + 9, IDM_OPEN_WITH_OTHER_APP, _T("Open with another app..."), bHasFileImage);
 		InsertString(nPos + 10, IDM_FILE_PROPERTIES, _T("File properties..."), bHasFileImage);
 		InsertString(nPos + 11, IDM_EDIT_TAGS, _T("Edit tags..."), bHasFileImage);
-		InsertString(nPos + 12, IDM_SHOW_ON_MAP, _T("Show on map"), bHasFileImage);
+		InsertString(nPos + 12, IDM_STUDIO_EDIT, _T("Edit in Studio..."), m_pCurrentImage != NULL);
 	}
 	nPos = FindPos(IDM_OPEN);
 	if (nPos >= 0 && m_pChrome->IsEnabled()) {
@@ -2425,8 +2428,16 @@ void CMainDlg::ExecuteCommandInternal(int nCommand) {
 			FilterByTag();
 			break;
 		case IDM_SHOW_ON_MAP:
-			ShowOnMap();
+			// location features removed in this build
 			break;
+		case IDM_STUDIO_EDIT:
+			OpenInStudio();
+			break;
+		case IDM_STUDIO_COLLAGE: {
+			std::vector<std::wstring> files;
+			Studio::RunCollage(m_hWnd, files);
+			break;
+		}
 		case IDM_OPEN_IN_NEW_WINDOW:
 			if (m_pCurrentImage != NULL && !m_pCurrentImage->IsClipboardImage() && m_pFileList->Current() != NULL) {
 				TCHAR sExe[MAX_PATH + 1] = { 0 };
@@ -2436,11 +2447,9 @@ void CMainDlg::ExecuteCommandInternal(int nCommand) {
 			}
 			break;
 		case IDM_CHECK_FOR_UPDATES:
-			if (!m_bUpdateCheckRunning) {
-				m_bUpdateCheckRunning = true;
-				m_pChrome->ShowMessage(CNLS::GetString(_T("Checking for a new version...")));
-				UpdateCheck::StartCheck(m_hWnd);
-			}
+			// offline build: no update check
+			::MessageBox(m_hWnd, _T("Bu \u00e7evrimd\u0131\u015f\u0131 s\u00fcr\u00fcmde g\u00fcncelleme kontrol\u00fc yok. Program internete ba\u011flanmaz."),
+				_T(APP_TITLE), MB_OK | MB_ICONINFORMATION);
 			break;
 		case IDM_PASTE:
 			if (::IsClipboardFormatAvailable(CF_DIB)) {
@@ -3306,6 +3315,7 @@ void CMainDlg::ExecuteCommandInternal(int nCommand) {
 						::GlobalUnlock(hText);
 						::SetClipboardData(CF_UNICODETEXT, hText);
 					}
+					ExcludeFromCloudClipboard();
 					::CloseClipboard();
 					m_pChrome->ShowMessage(CNLS::GetString(_T("The metadata was copied to the clipboard.")));
 				}
@@ -3425,9 +3435,8 @@ void CMainDlg::ExecuteCommandInternal(int nCommand) {
 			break;
 		case IDM_REMOVE_BACKGROUND:
 			if (m_pCurrentImage != NULL && m_pCurrentImage->OriginalPixels() != NULL) {
-				if (!BackgroundRemoval::IsModelAvailable() &&
-					!BackgroundRemoval::DownloadModel(m_hWnd, CNLS::GetString(_T("Downloading the background removal model (176 MB)")), CNLS::GetString(_T("Cancel")))) {
-					m_pChrome->ShowMessage(CNLS::GetString(_T("The background removal model could not be downloaded.")));
+				if (!BackgroundRemoval::IsModelAvailable()) {
+					BackgroundRemoval::ShowModelMissing(m_hWnd);
 					break;
 				}
 				HCURSOR hOldCursor = ::SetCursor(::LoadCursor(NULL, IDC_WAIT));
@@ -3539,11 +3548,30 @@ void CMainDlg::ExecuteCommandInternal(int nCommand) {
 			CSettingsProvider::EChromeThemeMode eMode = (nCommand == IDM_THEME_AUTO) ? CSettingsProvider::THEME_AUTO :
 				(nCommand == IDM_THEME_DARK) ? CSettingsProvider::THEME_DARK : CSettingsProvider::THEME_LIGHT;
 			CSettingsProvider::This().SaveChromeThemeMode(eMode);
-			m_pChrome->ApplyTheme(true);
-			m_pChrome->Paint();
-			Invalidate(FALSE);
+			ApplyThemeChange();
 			break;
 		}
+		case IDM_ACCENT_SYSTEM:
+			CSettingsProvider::This().SaveAccentColor(ThemePresets::ACCENT_SYSTEM);
+			ApplyThemeChange();
+			break;
+		case IDM_ACCENT_FIRST + 0:
+		case IDM_ACCENT_FIRST + 1:
+		case IDM_ACCENT_FIRST + 2:
+		case IDM_ACCENT_FIRST + 3:
+		case IDM_ACCENT_FIRST + 4:
+		case IDM_ACCENT_FIRST + 5:
+		case IDM_ACCENT_FIRST + 6:
+		case IDM_ACCENT_FIRST + 7:
+			CSettingsProvider::This().SaveAccentColor(ThemePresets::ACCENTS[nCommand - IDM_ACCENT_FIRST].Key);
+			ApplyThemeChange();
+			break;
+		case IDM_TONE_FIRST + 0:
+		case IDM_TONE_FIRST + 1:
+		case IDM_TONE_FIRST + 2:
+			CSettingsProvider::This().SaveBackgroundTone(ThemePresets::TONE_KEYS[nCommand - IDM_TONE_FIRST]);
+			ApplyThemeChange();
+			break;
 		case IDM_PRESET_VIVID:
 		case IDM_PRESET_BW:
 		case IDM_PRESET_WARM:
@@ -5064,7 +5092,7 @@ enum {
 	MBAR_COMPACT_TOOLBAR = -49, MBAR_CLASSIC_UI = -50, MBAR_THEME = -51
 };
 
-static const int s_menuBarFile[] = { IDM_OPEN, MBAR_START, MENUBAR_SUBMENU(IDM_FIRST_OPENWITH_CMD), MBAR_OPEN_WITH_OTHER, MBAR_NEW_WINDOW, IDM_SAVE, MBAR_EXPORT, MBAR_CONVERT, MBAR_SHARE, MBAR_METADATA, MBAR_TAGS, MBAR_MAP, MBAR_PIN, IDM_RELOAD, MBAR_SEPARATOR,
+static const int s_menuBarFile[] = { IDM_OPEN, MBAR_START, MENUBAR_SUBMENU(IDM_FIRST_OPENWITH_CMD), MBAR_OPEN_WITH_OTHER, MBAR_NEW_WINDOW, IDM_SAVE, MBAR_EXPORT, MBAR_CONVERT, MBAR_SHARE, MBAR_METADATA, MBAR_TAGS, MBAR_PIN, IDM_RELOAD, MBAR_SEPARATOR,
 	IDM_EXPLORE, IDM_COPY_PATH, MBAR_COPY_FILE, MBAR_COPY_NAME, MBAR_DATA_URI, MBAR_DUPLICATE, MBAR_COPY_TO_FOLDER, MBAR_MOVE_TO_FOLDER, MBAR_PROPERTIES, IDM_PRINT, IDM_BATCH_COPY, MENUBAR_SUBMENU(IDM_TOUCH_IMAGE), MENUBAR_SUBMENU(IDM_SET_WALLPAPER_ORIG), MBAR_SEPARATOR, IDM_EXIT };
 static const int s_menuBarEdit[] = { MBAR_UNDO, MBAR_SEPARATOR, IDM_COPY, IDM_COPY_FULL, IDM_PASTE, MBAR_SEPARATOR, MENUBAR_SUBMENU(IDM_ROTATE_90), MENUBAR_SUBMENU(IDM_ROTATE_90_LOSSLESS),
 	MBAR_EDITPANEL, MBAR_COMPARE, MBAR_RESET, MBAR_UNSHARP, MBAR_RESIZE, MBAR_OCR, MBAR_REMOVE_BACKGROUND, MBAR_SEPARATOR, IDM_AUTO_CORRECTION, IDM_LDC, IDM_KEEP_PARAMETERS, MBAR_SEPARATOR, IDM_SAVE_PARAM_DB, IDM_CLEAR_PARAM_DB };
@@ -5073,7 +5101,7 @@ static const int s_menuBarView[] = { MBAR_GRID, MBAR_TIMELINE, MBAR_SEPARATOR, M
 static const int s_menuBarNavigate[] = { IDM_NEXT, IDM_PREV, MBAR_FIRST_IMAGE, MBAR_LAST_IMAGE, MBAR_GOTO, MBAR_SEPARATOR, MENUBAR_SUBMENU(IDM_LOOP_FOLDER),
 	MENUBAR_SUBMENU(IDM_SORT_MOD_DATE), MBAR_RATING, MBAR_TAG_FILTER, MENUBAR_SUBMENU(IDM_SLIDESHOW_START), IDM_STOP_MOVIE };
 static const int s_menuBarTools[] = { MBAR_SEARCH, MBAR_SEPARATOR, MBAR_SCREENSHOT, MBAR_SEPARATOR, MBAR_CONVERT, MBAR_CONVERT_FOLDER, MBAR_EXPLORER_MENU, MBAR_SEPARATOR, MBAR_SIMILAR, MBAR_PICK_COLOR, MBAR_SETTINGS, MBAR_SEPARATOR, MENUBAR_SUBMENU(IDM_EDIT_USER_CONFIG), MENUBAR_SUBMENU(IDM_FIRST_USER_CMD) };
-static const int s_menuBarHelp[] = { MBAR_HELP, MBAR_SHORTCUTS, MBAR_SEPARATOR, MBAR_UPDATES, IDM_ABOUT };
+static const int s_menuBarHelp[] = { MBAR_HELP, MBAR_SHORTCUTS, MBAR_SEPARATOR, IDM_ABOUT };
 
 // Position of the (non popup) item with the given command, -1 if not found
 static int FindMenuCommandPos(HMENU hMenu, UINT nCommand) {
@@ -5215,6 +5243,23 @@ HMENU CMainDlg::CreateMenuBarMenu(int nIndex) {
 				AppendMenuString(m_pKeyMap, hThemeMenu, IDM_THEME_AUTO, _T("System (Auto)"), eTheme == CSettingsProvider::THEME_AUTO, true);
 				AppendMenuString(m_pKeyMap, hThemeMenu, IDM_THEME_DARK, _T("Dark"), eTheme == CSettingsProvider::THEME_DARK, true);
 				AppendMenuString(m_pKeyMap, hThemeMenu, IDM_THEME_LIGHT, _T("Light"), eTheme == CSettingsProvider::THEME_LIGHT, true);
+				// Lucid Viewer: accent color and background tone
+				::AppendMenu(hThemeMenu, MF_SEPARATOR, 0, NULL);
+				HMENU hAccentMenu = ::CreatePopupMenu();
+				int nAccent = ThemePresets::FindAccent(CSettingsProvider::This().AccentColor());
+				for (int i = 0; i < ThemePresets::ACCENT_COUNT; i++) {
+					AppendMenuString(m_pKeyMap, hAccentMenu, IDM_ACCENT_FIRST + i, ThemePresets::ACCENTS[i].Name, nAccent == i, true);
+				}
+				::AppendMenu(hAccentMenu, MF_SEPARATOR, 0, NULL);
+				AppendMenuString(m_pKeyMap, hAccentMenu, IDM_ACCENT_SYSTEM, _T("Windows accent color"), nAccent < 0, true);
+				::AppendMenu(hThemeMenu, MF_POPUP | MF_STRING, (UINT_PTR)hAccentMenu, CNLS::GetString(_T("Accent color")));
+				HMENU hToneMenu = ::CreatePopupMenu();
+				ThemePresets::ETone eTone = ThemePresets::FindTone(CSettingsProvider::This().BackgroundTone());
+				for (int i = 0; i < ThemePresets::TONE_COUNT; i++) {
+					AppendMenuString(m_pKeyMap, hToneMenu, IDM_TONE_FIRST + i, ThemePresets::TONE_NAMES[i], (int)eTone == i,
+						i != ThemePresets::TONE_BLACK || DarkUI::IsDark());
+				}
+				::AppendMenu(hThemeMenu, MF_POPUP | MF_STRING, (UINT_PTR)hToneMenu, CNLS::GetString(_T("Background tone")));
 				::AppendMenu(hMenu, MF_POPUP | MF_STRING, (UINT_PTR)hThemeMenu, CNLS::GetString(_T("Theme")));
 				break;
 			}
@@ -5267,6 +5312,8 @@ HMENU CMainDlg::CreateMenuBarMenu(int nIndex) {
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT_DELAY_5, _T("Take screenshot (5 s delay)"), false, true);
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT_TEXT, _T("Copy text from screen"), false, true);
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SCREENSHOT_TRAY, _T("Screenshot tool in the notification area"), false, true);
+				AppendMenuString(m_pKeyMap, hMenu, IDM_STUDIO_EDIT, _T("Edit in Studio..."), false, m_pCurrentImage != NULL);
+				AppendMenuString(m_pKeyMap, hMenu, IDM_STUDIO_COLLAGE, _T("New free collage..."), false, true);
 				break;
 			case MBAR_START:
 				AppendMenuString(m_pKeyMap, hMenu, IDM_START_SCREEN, _T("Start screen"), IsStartScreenActive(), m_pChrome->IsEnabled());
@@ -5300,7 +5347,7 @@ HMENU CMainDlg::CreateMenuBarMenu(int nIndex) {
 				AppendMenuString(m_pKeyMap, hMenu, IDM_EDIT_TAGS, _T("Edit tags..."), false, bHasFileImage);
 				break;
 			case MBAR_MAP:
-				AppendMenuString(m_pKeyMap, hMenu, IDM_SHOW_ON_MAP, _T("Show on map"), false, bHasFileImage);
+				AppendMenuString(m_pKeyMap, hMenu, IDM_SHOW_ON_MAP, _T("Copy location (GPS)"), false, bHasFileImage);
 				break;
 			case MBAR_GOTO:
 				AppendMenuString(m_pKeyMap, hMenu, IDM_GOTO_IMAGE, _T("Go to image number..."), false, m_pFileList != NULL && m_pFileList->Size() > 1);
@@ -5330,7 +5377,6 @@ HMENU CMainDlg::CreateMenuBarMenu(int nIndex) {
 				AppendMenuString(m_pKeyMap, hMenu, IDM_OPEN_WITH_OTHER_APP, _T("Open with another app..."), false, bHasFileImage);
 				break;
 			case MBAR_UPDATES:
-				AppendMenuString(m_pKeyMap, hMenu, IDM_CHECK_FOR_UPDATES, _T("Check for updates..."), false, !m_bUpdateCheckRunning);
 				break;
 			case MBAR_SHARE:
 				AppendMenuString(m_pKeyMap, hMenu, IDM_SHARE, _T("Share..."), false, bHasFileImage);
@@ -6528,6 +6574,12 @@ void CMainDlg::HandleStartScreenAction(int nAction, const CString& sFile) {
 		case CStartScreen::ACTION_SCREENSHOT:
 			ExecuteCommand(IDM_SCREENSHOT);
 			break;
+		case CStartScreen::ACTION_COLLAGE:
+			ExecuteCommand(IDM_STUDIO_COLLAGE);
+			break;
+		case CStartScreen::ACTION_EDITOR:
+			Studio::RunEditorEmpty(m_hWnd);
+			break;
 	}
 }
 
@@ -6876,9 +6928,12 @@ void CMainDlg::ShowOnMap() {
 		if (IsEqualPropertyKey(entry.Key, PKEY_GPS_Latitude) && entry.Order == -1 && !entry.Writable) {
 			double dLatitude = 0, dLongitude = 0;
 			if (_stscanf_s(entry.Value, _T("%lf, %lf"), &dLatitude, &dLongitude) == 2) {
-				CString sUrl;
-				sUrl.Format(_T("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=16/%.6f/%.6f"), dLatitude, dLongitude, dLatitude, dLongitude);
-				::ShellExecute(m_hWnd, _T("open"), sUrl, NULL, NULL, SW_SHOWNORMAL);
+				// offline build: no web map is opened, the coordinates are copied for the map program of the user
+				CString sCoordinates;
+				sCoordinates.Format(_T("%.6f, %.6f"), dLatitude, dLongitude);
+				if (CClipboard::CopyTextToClipboard(m_hWnd, sCoordinates)) {
+					m_pChrome->ShowMessage(CString(_T("Konum kopyaland\u0131: ")) + sCoordinates);
+				}
 				return;
 			}
 		}
@@ -7001,6 +7056,7 @@ void CMainDlg::CopySelectedImageText(bool bAllIfNone) {
 		::GlobalUnlock(hText);
 		::SetClipboardData(CF_UNICODETEXT, hText);
 	}
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 	int nWords = 1;
 	for (int i = 0; i < sText.GetLength(); i++) if (sText[i] == _T(' ') || sText[i] == _T('\n')) nWords++;
@@ -7639,11 +7695,7 @@ LRESULT CMainDlg::OnUpdateChecked(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM lPara
 		::MessageBox(m_hWnd, CNLS::GetString(_T("The latest version could not be found. Please check the internet connection.")),
 			_T(APP_TITLE), MB_OK | MB_ICONWARNING);
 	} else if (UpdateCheck::CompareVersions(sLatest, sCurrent) > 0) {
-		CString sText;
-		sText.Format(CNLS::GetString(_T("Lucid Viewer %s is available, you have version %s. Open the download page?")), (LPCTSTR)sLatest, (LPCTSTR)sCurrent);
-		if (::MessageBox(m_hWnd, sText, _T(APP_TITLE), MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-			::ShellExecute(m_hWnd, _T("open"), UpdateCheck::RELEASES_PAGE, NULL, NULL, SW_SHOWNORMAL);
-		}
+		// offline version: never reached (no update check), and no web page is opened from here
 	} else {
 		CString sText;
 		sText.Format(CNLS::GetString(_T("You have the latest version (%s).")), (LPCTSTR)sCurrent);
@@ -7697,10 +7749,31 @@ void CMainDlg::Redo() {
 // Settings changed in the settings window
 ///////////////////////////////////////////////////////////////////////////////////
 
+// the screenshot tool in the notification area runs in its own process: it is started again to use new settings
+static void RestartScreenshotTray() {
+	HWND hTray = ::FindWindow(_T("LucidViewerScreenshotTray"), NULL);
+	if (hTray != NULL) {
+		// the new screenshot tool waits until the old one (its own process) has ended
+		DWORD nTrayProcessId = 0;
+		::GetWindowThreadProcessId(hTray, &nTrayProcessId);
+		::PostMessage(hTray, WM_CLOSE, 0, 0);
+		Helpers::StartThisProgram(_T("/tray"), nTrayProcessId);
+	}
+}
+
+void CMainDlg::ApplyThemeChange() {
+	DarkUI::RefreshTheme();
+	m_pChrome->ApplyTheme(true);
+	m_pChrome->Paint();
+	Invalidate(FALSE);
+	Studio::NotifyThemeChanged();  // open editor and collage windows
+	RestartScreenshotTray();       // editors opened from a screenshot
+}
+
 void CMainDlg::ApplyChangedSettings(const std::vector<CString>& changedKeys, bool bKeyMapChanged) {
 	// settings that are applied at once, the others are read at the start of Lucid Viewer
 	static LPCTSTR liveKeys[] = { _T("ShowToolbar"), _T("ShowStatusBar"), _T("ShowSidePanel"), _T("ShowFilmstrip"), _T("SidePanelCollapsed"),
-		_T("SidePanelTab"), _T("ChromeTheme"), _T("UseSystemAccentColor"), _T("CompactToolbar"), _T("ClassicUI"), _T("SidePanelWidth"), _T("Language"), _T("OcrLanguage"), _T("ScreenshotFolder"), _T("ScreenshotHotkey"),
+		_T("SidePanelTab"), _T("ChromeTheme"), _T("UseSystemAccentColor"), _T("AccentColor"), _T("BackgroundTone"), _T("CompactToolbar"), _T("ClassicUI"), _T("SidePanelWidth"), _T("Language"), _T("OcrLanguage"), _T("ScreenshotFolder"), _T("ScreenshotHotkey"),
 		_T("ScreenshotTextHotkey"), _T("ConvertCustomPresets"), _T("ConvertOutputFolder"), _T("JPEGSaveQuality"), _T("WEBPSaveQuality"),
 		_T("DeleteConfirmation"), _T("AllowFileDeletion") };
 	auto Changed = [&](LPCTSTR sKey) {
@@ -7720,16 +7793,13 @@ void CMainDlg::ApplyChangedSettings(const std::vector<CString>& changedKeys, boo
 		Converter::ReloadPresets();
 		if (Converter::IsExplorerMenuRegistered()) Converter::RegisterExplorerMenu();
 	}
-	if (Changed(_T("ScreenshotHotkey")) || Changed(_T("ScreenshotTextHotkey")) || Changed(_T("ScreenshotFolder")) || Changed(_T("OcrLanguage")) || Changed(_T("Language"))) {
-		// the screenshot tool in the notification area is started again with the new settings
-		HWND hTray = ::FindWindow(_T("LucidViewerScreenshotTray"), NULL);
-		if (hTray != NULL) {
-			// the new screenshot tool waits until the old one (its own process) has ended
-			DWORD nTrayProcessId = 0;
-			::GetWindowThreadProcessId(hTray, &nTrayProcessId);
-			::PostMessage(hTray, WM_CLOSE, 0, 0);
-			Helpers::StartThisProgram(_T("/tray"), nTrayProcessId);
-		}
+	if (Changed(_T("ScreenshotHotkey")) || Changed(_T("ScreenshotTextHotkey")) || Changed(_T("ScreenshotFolder")) || Changed(_T("OcrLanguage")) || Changed(_T("Language")) ||
+		Changed(_T("ChromeTheme")) || Changed(_T("AccentColor")) || Changed(_T("BackgroundTone"))) {
+		RestartScreenshotTray();
+	}
+	if (Changed(_T("ChromeTheme")) || Changed(_T("AccentColor")) || Changed(_T("BackgroundTone")) || Changed(_T("UseSystemAccentColor"))) {
+		DarkUI::RefreshTheme();
+		Studio::NotifyThemeChanged();
 	}
 	if (bKeyMapChanged) {
 		delete m_pKeyMap;
@@ -7753,4 +7823,41 @@ void CMainDlg::ApplyChangedSettings(const std::vector<CString>& changedKeys, boo
 	} else {
 		m_pChrome->ShowMessage(CNLS::GetString(_T("The settings were applied.")));
 	}
+}
+
+// Opens the current image in the Lucid Viewer editor (Studio). The editor saves to new files, the viewer is not changed.
+void CMainDlg::OpenInStudio() {
+	std::vector<uint32_t> pixels;
+	int nWidth = 0, nHeight = 0;
+	if (m_pCurrentImage != NULL && m_pCurrentImage->OriginalPixels() != NULL) {
+		nWidth = m_pCurrentImage->OrigWidth();
+		nHeight = m_pCurrentImage->OrigHeight();
+		int nChannels = m_pCurrentImage->OriginalChannels();
+		const uint8* pSrc = (const uint8*)m_pCurrentImage->OriginalPixels();
+		pixels.resize((size_t)nWidth * nHeight);
+		bool bAnyAlpha = false;
+		if (nChannels == 4) {
+			for (size_t i = 0; i < pixels.size(); i++) {
+				pixels[i] = ((const uint32_t*)pSrc)[i];
+				if (pixels[i] >> 24) bAnyAlpha = true;
+			}
+			if (!bAnyAlpha) for (uint32_t& c : pixels) c |= 0xFF000000;
+		} else {
+			// 3 channels: rows padded to 4 bytes
+			int nStride = ((nWidth * 3) + 3) & ~3;
+			for (int y = 0; y < nHeight; y++) {
+				const uint8* pRow = pSrc + (size_t)y * nStride;
+				for (int x = 0; x < nWidth; x++) {
+					pixels[(size_t)y * nWidth + x] = 0xFF000000 | ((uint32_t)pRow[x * 3 + 2] << 16) | ((uint32_t)pRow[x * 3 + 1] << 8) | pRow[x * 3];
+				}
+			}
+		}
+	}
+	CString sTitle;
+	if (m_pFileList != NULL && m_pFileList->Current() != NULL && m_pCurrentImage != NULL && !m_pCurrentImage->IsClipboardImage()) {
+		sTitle = m_pFileList->Current();
+		sTitle = sTitle.Mid(sTitle.ReverseFind(_T('\\')) + 1);
+	}
+	Studio::RunEditor(m_hWnd, pixels.empty() ? NULL : pixels.data(), nWidth, nHeight, std::wstring((LPCTSTR)sTitle));
+	Invalidate(FALSE);
 }

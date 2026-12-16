@@ -1,0 +1,10 @@
+quirc from https://github.com/dlbeer/quirc at commit 92ebeb5 (2026-12-09), with two fixes found by fuzzing
+(tests/StudioFuzz):
+
+1. identify.c measure_grid_size / record_qr_grid: an image with three tiny finder patterns far apart gave a grid
+   version far above 40 (or negative / NaN). fitness_all then read quirc_version_db[version] past the end of the
+   table (index 43 at 200 px, 192 at 800 px, more on bigger images). Such a grid is now dropped.
+2. identify.c perspective_map: a degenerate perspective gave NaN / infinity, converted to int (undefined behavior).
+   Such a point is now placed far outside the image.
+
+Decoding of valid QR codes is unchanged (same results as upstream on the test codes).

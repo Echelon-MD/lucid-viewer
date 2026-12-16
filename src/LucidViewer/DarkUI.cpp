@@ -3,6 +3,7 @@
 #include "SettingsProvider.h"
 #include "CoreUtils.h"
 #include "UIGraphics.h"
+#include "ThemePresets.h"
 #include <uxtheme.h>
 #include <gdiplus.h>
 #include <richedit.h>
@@ -92,14 +93,55 @@ void RefreshTheme() {
 	s_bPaletteDark = bDark;
 	s_bPaletteInitialized = true;
 
+	// Lucid Viewer: accent color and background tone chosen by the user (ThemePresets.h)
+	using namespace ThemePresets;
+	CSettingsProvider& settings = CSettingsProvider::This();
+	ETone eTone = FindTone(settings.BackgroundTone());
+	CPalette& p = s_activePalette;
+	if (eTone == TONE_BLACK && bDark) {
+		p.Window = RGB(8, 8, 9);
+		p.Surface = RGB(0, 0, 0);
+		p.Control = RGB(24, 24, 27);
+		p.ControlHot = RGB(36, 36, 40);
+		p.ControlPressed = RGB(48, 48, 54);
+		p.Border = RGB(32, 32, 36);
+		p.BorderStrong = RGB(64, 64, 72);
+	}
+
+	int nAccent = FindAccent(settings.AccentColor());
+	COLORREF accent = p.Accent;
 	COLORREF sysAccent = 0;
-	if (s_nForcedTheme < 0 && CSettingsProvider::This().UseSystemAccentColor() && ReadWindowsAccentColor(sysAccent)) {
+	if (nAccent < 0 && s_nForcedTheme < 0 && ReadWindowsAccentColor(sysAccent)) {
 		uint8_t r = 0, g = 0, b = 0;
 		CoreUtils::EnsureAccentContrast(GetRValue(sysAccent), GetGValue(sysAccent), GetBValue(sysAccent), bDark, r, g, b);
-		s_activePalette.Accent = RGB(r, g, b);
-		s_activePalette.AccentText = CoreUtils::RelativeLuminance(r, g, b) > 0.42f ? RGB(12, 14, 18) : RGB(255, 255, 255);
-		s_activePalette.AccentSoft = UIGraphics::BlendColor(s_activePalette.Surface, s_activePalette.Accent, bDark ? 0.24f : 0.16f);
-		s_activePalette.Selection = UIGraphics::BlendColor(s_activePalette.Surface, s_activePalette.Accent, bDark ? 0.20f : 0.14f);
+		accent = RGB(r, g, b);
+	} else {
+		const ThemePresets::Accent& a = ACCENTS[nAccent < 0 ? 0 : nAccent];
+		Rgb c = bDark ? a.Dark : a.Light;
+		accent = RGB(c.R, c.G, c.B);
+	}
+	Rgb rgbAccent{ GetRValue(accent), GetGValue(accent), GetBValue(accent) };
+	p.Accent = accent;
+	Rgb onAccent = TextOn(rgbAccent);
+	p.AccentText = RGB(onAccent.R, onAccent.G, onAccent.B);
+
+	if (eTone == TONE_TINTED) {
+		auto tint = [&](COLORREF& c, float t) {
+			Rgb m = Mix(Rgb{ GetRValue(c), GetGValue(c), GetBValue(c) }, rgbAccent, t);
+			c = RGB(m.R, m.G, m.B);
+		};
+		tint(p.Window, bDark ? 0.06f : 0.05f);
+		tint(p.Surface, bDark ? 0.05f : 0.03f);
+		tint(p.Control, bDark ? 0.08f : 0.03f);
+		tint(p.ControlHot, bDark ? 0.10f : 0.08f);
+		tint(p.ControlPressed, bDark ? 0.12f : 0.12f);
+		tint(p.Border, bDark ? 0.14f : 0.12f);
+		tint(p.BorderStrong, bDark ? 0.16f : 0.14f);
+	}
+	// the default (blue, neutral) keeps the hand tuned colors of the base palette
+	if (nAccent != 0 || eTone != TONE_NEUTRAL) {
+		p.AccentSoft = UIGraphics::BlendColor(p.Surface, p.Accent, bDark ? 0.24f : 0.16f);
+		p.Selection = UIGraphics::BlendColor(p.Surface, p.Accent, bDark ? 0.20f : 0.14f);
 	}
 }
 

@@ -7,6 +7,7 @@
 #include <gdiplus.h>
 #include <shlobj.h>
 #include "Annotations.h"
+#include "ClipboardPrivacy.h"
 
 static void CopyOriginalFileNameToClipboard(LPCWSTR filename) {
 	int fileNameLength = (int)wcslen(filename);
@@ -91,6 +92,7 @@ bool CClipboard::CopyTextToClipboard(HWND hWnd, LPCTSTR sText) {
 		}
 		if (!bOk) ::GlobalFree(hMem);
 	}
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 	return bOk;
 }
@@ -155,6 +157,7 @@ bool CClipboard::CopyFilesToClipboard(HWND hWnd, const std::vector<CString>& fil
 	if (bOk && fileNames.size() == 1) {
 		CopyFileNameTextToClipboard(fileNames[0]);
 	}
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 	return bOk;
 }
@@ -209,6 +212,7 @@ bool CClipboard::CopyTransparentImageToClipboard(HWND hWnd, const void* pBGRA, c
 			bOk = true;
 		}
 	}
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 	return bOk;
 }
@@ -222,7 +226,7 @@ CJPEGImage* CClipboard::PasteImageFromClipboard(HWND hWnd, const CImageProcessin
 	CJPEGImage* pImage = NULL;
 	HANDLE handle = ::GetClipboardData(CF_DIB);
 	if (handle != NULL) {
-		BITMAPINFO* pbmInfo = (BITMAPINFO*)::GlobalLock(handle);
+		BITMAPINFO* pbmInfo = ::GlobalSize(handle) >= sizeof(BITMAPINFOHEADER) ? (BITMAPINFO*)::GlobalLock(handle) : NULL;
 		if (pbmInfo != NULL) {
 			int nNumColors = pbmInfo->bmiHeader.biClrUsed;
 			if (nNumColors == 0 && pbmInfo->bmiHeader.biBitCount <= 8) {
@@ -233,7 +237,18 @@ CJPEGImage* CClipboard::PasteImageFromClipboard(HWND hWnd, const CImageProcessin
 			}
 			char* pDIBBits = (char*)pbmInfo + pbmInfo->bmiHeader.biSize + nNumColors*sizeof(RGBQUAD);
 
-			if (pbmInfo->bmiHeader.biWidth <= MAX_IMAGE_DIMENSION && abs(pbmInfo->bmiHeader.biHeight) <= MAX_IMAGE_DIMENSION) {
+			// Lucid Viewer: the clipboard content comes from any program. The header must describe a bitmap that
+			// lies completely inside the memory block, else GDI+ would read past its end.
+			const BITMAPINFOHEADER& bih = pbmInfo->bmiHeader;
+			SIZE_T nBlockSize = ::GlobalSize(handle);
+			LONGLONG nStride = ((LONGLONG)bih.biWidth * bih.biBitCount + 31) / 32 * 4;
+			LONGLONG nNeeded = (LONGLONG)bih.biSize + (LONGLONG)nNumColors * sizeof(RGBQUAD) + nStride * (bih.biHeight < 0 ? -(LONGLONG)bih.biHeight : (LONGLONG)bih.biHeight);
+			bool bValid = bih.biSize >= sizeof(BITMAPINFOHEADER) && bih.biSize <= 1024 && bih.biWidth > 0 && bih.biHeight != 0 &&
+				bih.biPlanes == 1 && (bih.biBitCount == 1 || bih.biBitCount == 4 || bih.biBitCount == 8 || bih.biBitCount == 16 || bih.biBitCount == 24 || bih.biBitCount == 32) &&
+				(bih.biCompression == BI_RGB || bih.biCompression == BI_BITFIELDS) && nNumColors >= 0 && nNumColors <= 256 &&
+				nNeeded > 0 && (SIZE_T)nNeeded <= nBlockSize;
+
+			if (bValid && pbmInfo->bmiHeader.biWidth <= MAX_IMAGE_DIMENSION && abs(pbmInfo->bmiHeader.biHeight) <= MAX_IMAGE_DIMENSION) {
 				Gdiplus::Bitmap* pBitmap = new Gdiplus::Bitmap(pbmInfo, pDIBBits);
 				if (pBitmap->GetLastStatus() == Gdiplus::Ok) {
 					Gdiplus::Rect bmRect(0, 0, pBitmap->GetWidth(), pBitmap->GetHeight());
@@ -299,6 +314,7 @@ void CClipboard::DoCopy(HWND hWnd, int nWidth, int nHeight, const void* pSourceI
 		CopyOriginalFileNameToClipboard(fileName);
 	}
 
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 }
 
@@ -310,5 +326,6 @@ void CClipboard::DoCopyFileNameText(HWND hWnd, LPCTSTR fileName) {
 
 	CopyFileNameTextToClipboard(fileName);
 
+	ExcludeFromCloudClipboard();
 	::CloseClipboard();
 }

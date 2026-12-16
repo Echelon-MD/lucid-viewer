@@ -50,3 +50,4 @@ _site/
 
 # ARM64 libraries built by vcpkg in CI
 deps/arm64/
+bench/

@@ -2,7 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <unknwn.h>
-#include <urlmon.h>
+#include <shellapi.h>
 #include <shlobj_core.h>
 #include <commctrl.h>
 #include <bcrypt.h>
@@ -22,14 +22,12 @@
 #include "BackgroundRemoval.h"
 
 #pragma comment(lib, "windowsapp")
-#pragma comment(lib, "urlmon")
 #pragma comment(lib, "bcrypt")
 
 using namespace winrt::Windows::AI::MachineLearning;
 
 namespace BackgroundRemoval {
 
-	static const wchar_t* MODEL_URL = L"https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx";
 	static const int MODEL_SIZE = 320; // input size of U2-Net
 	// SHA-256 of the model file, the same as the setup checks (installer\LucidViewer.iss)
 	static const char* MODEL_SHA256 = "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491";
@@ -122,117 +120,21 @@ namespace BackgroundRemoval {
 		return !sPath.empty() && IsExpectedModel(sPath);
 	}
 
-	// Download progress, the UI thread shows it
-	class CDownloadCallback : public IBindStatusCallback {
-	public:
-		std::atomic<ULONG> Progress{ 0 }, Total{ 0 };
-		std::atomic<bool> Cancel{ false };
-		STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-			if (riid == IID_IUnknown || riid == IID_IBindStatusCallback) { *ppv = this; return S_OK; }
-			*ppv = NULL;
-			return E_NOINTERFACE;
-		}
-		STDMETHODIMP_(ULONG) AddRef() override { return 1; }
-		STDMETHODIMP_(ULONG) Release() override { return 1; }
-		STDMETHODIMP OnStartBinding(DWORD, IBinding*) override { return S_OK; }
-		STDMETHODIMP GetPriority(LONG*) override { return E_NOTIMPL; }
-		STDMETHODIMP OnLowResource(DWORD) override { return S_OK; }
-		STDMETHODIMP OnProgress(ULONG ulProgress, ULONG ulProgressMax, ULONG, LPCWSTR) override {
-			Progress = ulProgress;
-			Total = ulProgressMax;
-			return Cancel ? E_ABORT : S_OK;
-		}
-		STDMETHODIMP OnStopBinding(HRESULT, LPCWSTR) override { return S_OK; }
-		STDMETHODIMP GetBindInfo(DWORD*, BINDINFO*) override { return S_OK; }
-		STDMETHODIMP OnDataAvailable(DWORD, DWORD, FORMATETC*, STGMEDIUM*) override { return S_OK; }
-		STDMETHODIMP OnObjectAvailable(REFIID, IUnknown*) override { return S_OK; }
-	};
-
-	static LRESULT CALLBACK ProgressWndProc(HWND hWnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
-		CDownloadCallback* pCallback = (CDownloadCallback*)::GetWindowLongPtr(hWnd, GWLP_USERDATA);
-		if (nMsg == WM_NCCREATE) {
-			::SetWindowLongPtr(hWnd, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCT*)lParam)->lpCreateParams);
-		} else if ((nMsg == WM_COMMAND && LOWORD(wParam) == IDCANCEL) || nMsg == WM_CLOSE) {
-			if (pCallback != NULL) pCallback->Cancel = true;
-			return 0;
-		}
-		return ::DefWindowProc(hWnd, nMsg, wParam, lParam);
-	}
-
-	bool DownloadModel(HWND hParent, LPCWSTR sTitle, LPCWSTR sCancel) {
+	// Offline build: the program never connects to the internet. The setup puts the model next to the program
+	// (models\u2net.onnx). Without it, the folder for a copy made by hand is created and can be opened.
+	void ShowModelMissing(HWND hParent) {
 		std::wstring sPath = GetModelPath();
-		if (sPath.empty()) return false;
+		if (sPath.empty()) return;
 		std::wstring sFolder = sPath.substr(0, sPath.find_last_of(L'\\'));
 		::SHCreateDirectoryExW(NULL, sFolder.c_str(), NULL);
-		std::wstring sTemp = sPath + L".part";
-
-		HINSTANCE hInstance = ::GetModuleHandle(NULL);
-		WNDCLASSW wndClass{ 0 };
-		wndClass.lpfnWndProc = ProgressWndProc;
-		wndClass.hInstance = hInstance;
-		wndClass.hCursor = ::LoadCursor(NULL, IDC_ARROW);
-		wndClass.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-		wndClass.lpszClassName = L"LucidViewerModelDownload";
-		::RegisterClassW(&wndClass);
-		INITCOMMONCONTROLSEX initControls = { sizeof(INITCOMMONCONTROLSEX), ICC_PROGRESS_CLASS };
-		::InitCommonControlsEx(&initControls);
-
-		CDownloadCallback callback;
-		HDC hDC = ::GetDC(NULL);
-		int nDPI = ::GetDeviceCaps(hDC, LOGPIXELSX);
-		::ReleaseDC(NULL, hDC);
-		auto S = [nDPI](int n) { return ::MulDiv(n, nDPI, 96); };
-		RECT parentRect;
-		::GetWindowRect(hParent, &parentRect);
-		int nW = S(420), nH = S(150);
-		HWND hWnd = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"LucidViewerModelDownload", sTitle, WS_POPUP | WS_CAPTION | WS_SYSMENU,
-			(parentRect.left + parentRect.right - nW) / 2, (parentRect.top + parentRect.bottom - nH) / 2, nW, nH, hParent, NULL, hInstance, &callback);
-		NONCLIENTMETRICSW metrics{ 0 };
-		metrics.cbSize = sizeof(metrics);
-		::SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
-		HFONT hFont = ::CreateFontIndirectW(&metrics.lfMessageFont);
-		HWND hText = ::CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE, S(12), S(12), S(390), S(20), hWnd, NULL, hInstance, NULL);
-		HWND hBar = ::CreateWindowW(PROGRESS_CLASSW, L"", WS_CHILD | WS_VISIBLE, S(12), S(40), S(390), S(18), hWnd, NULL, hInstance, NULL);
-		HWND hButton = ::CreateWindowW(L"BUTTON", sCancel, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, S(308), S(72), S(94), S(28), hWnd, (HMENU)IDCANCEL, hInstance, NULL);
-		::SendMessage(hText, WM_SETFONT, (WPARAM)hFont, FALSE);
-		::SendMessage(hButton, WM_SETFONT, (WPARAM)hFont, FALSE);
-		::SendMessage(hBar, PBM_SETRANGE32, 0, 1000);
-		::EnableWindow(hParent, FALSE);
-		::ShowWindow(hWnd, SW_SHOWNORMAL);
-
-		std::atomic<bool> bFinished{ false };
-		HRESULT hrDownload = E_FAIL;
-		std::thread worker([&]() {
-			HRESULT hrCom = ::CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-			hrDownload = ::URLDownloadToFileW(NULL, MODEL_URL, sTemp.c_str(), 0, &callback);
-			if (SUCCEEDED(hrCom)) ::CoUninitialize();
-			bFinished = true;
-		});
-		while (!bFinished) {
-			MSG msg;
-			while (::PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
-				if (!::IsDialogMessage(hWnd, &msg)) {
-					::TranslateMessage(&msg);
-					::DispatchMessage(&msg);
-				}
-			}
-			ULONG nTotal = callback.Total, nProgress = callback.Progress;
-			wchar_t sText[128];
-			swprintf_s(sText, L"%.0f / %.0f MB", nProgress / 1048576.0, nTotal / 1048576.0);
-			::SetWindowTextW(hText, sText);
-			::SendMessage(hBar, PBM_SETPOS, nTotal > 0 ? (WPARAM)((ULONGLONG)nProgress * 1000 / nTotal) : 0, 0);
-			::MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
+		std::wstring sText = std::wstring(
+			L"Arka plan kald\u0131rma modeli (u2net.onnx) bulunamad\u0131.\n\n"
+			L"Bu \u00e7evrimd\u0131\u015f\u0131 s\u00fcr\u00fcm internetten hi\u00e7bir \u015fey indirmez. Modeli kurulumda "
+			L"se\u00e7ebilir ya da u2net.onnx dosyas\u0131n\u0131 elle \u015fu klas\u00f6re koyabilirsiniz:\n\n") + sFolder +
+			L"\n\nDosyan\u0131n SHA-256 de\u011feri kontrol edilir, farkl\u0131 bir dosya kullan\u0131lmaz.\n\nKlas\u00f6r a\u00e7\u0131ls\u0131n m\u0131?";
+		if (::MessageBoxW(hParent, sText.c_str(), L"Lucid Viewer", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+			::ShellExecuteW(hParent, L"open", sFolder.c_str(), NULL, NULL, SW_SHOWNORMAL);
 		}
-		worker.join();
-		::EnableWindow(hParent, TRUE);
-		::DestroyWindow(hWnd);
-		::DeleteObject(hFont);
-		::SetActiveWindow(hParent);
-		if (FAILED(hrDownload) || callback.Cancel || !HasModelHash(sTemp)) {
-			::DeleteFileW(sTemp.c_str());
-			return false;
-		}
-		return ::MoveFileExW(sTemp.c_str(), sPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
 	}
 
 	bool ComputeMask(const void* pPixels, int nWidth, int nHeight, int nChannels, std::vector<unsigned char>& mask, std::wstring& sError) {

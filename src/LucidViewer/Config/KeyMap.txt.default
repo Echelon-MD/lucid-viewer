@@ -88,6 +88,8 @@ Shift+F12               IDM_ALWAYS_ON_TOP
 Ctrl+T                  IDM_TOGGLE_TOOLBAR
 Ctrl+I                  IDM_TOGGLE_SIDEPANEL
 Ctrl+E                  IDM_TOGGLE_EDITPANEL
+Ctrl+Alt+E              IDM_STUDIO_EDIT
+Ctrl+Alt+K              IDM_STUDIO_COLLAGE
 Ctrl+D                  IDM_CONVERT_MENU
 Ctrl+W                  IDM_EXIT
 Ctrl+K                  IDM_COMPARE_BEFORE_AFTER
@@ -110,7 +112,6 @@ Ctrl+Alt+P              IDM_PICK_COLOR
 Ctrl+Alt+T              IDM_SORT_DATE_TAKEN
 Ctrl+Shift+G            IDM_EDIT_TAGS
 Ctrl+Alt+G              IDM_FILTER_BY_TAG
-Ctrl+Alt+L              IDM_SHOW_ON_MAP
 Ctrl+Shift+R            IDM_ROTATE_180_LOSSLESS
 G                       IDM_FOLDER_GRID
 Shift+G                 IDM_TIMELINE

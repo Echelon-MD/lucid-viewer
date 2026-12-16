@@ -366,6 +366,8 @@
 #define IDM_EDIT_TAGS			16660	// :KeyMap: edit the tags (keywords) of the file, written into the file
 #define IDM_FILTER_BY_TAG		16670	// :KeyMap: show only the images of the folder with a tag
 #define IDM_SHOW_ON_MAP			16680	// :KeyMap: show the GPS location of the photo on OpenStreetMap
+#define IDM_STUDIO_EDIT			16990	// :KeyMap: open the image in the Lucid Viewer editor (selection, blur, text, QR, adjustments)
+#define IDM_STUDIO_COLLAGE		16991	// :KeyMap: new free collage
 #define IDM_FOLDER_GRID			16690	// :KeyMap: thumbnails of the folder, several images can be selected for batch actions
 #define IDM_TIMELINE			16700	// :KeyMap: thumbnails of the folder sorted by the date taken, grouped by month
 #define IDM_SEARCH_PHOTOS		16710	// :KeyMap: search photos in a folder and its sub folders by tag, stars, date and name
@@ -383,6 +385,11 @@
 #define IDM_THEME_AUTO				16762	// :KeyMap: follow Windows dark/light system theme
 #define IDM_THEME_DARK				16763	// :KeyMap: switch to dark theme
 #define IDM_THEME_LIGHT				16764	// :KeyMap: switch to light theme
+#define IDM_ACCENT_FIRST			16780	// accent colors 16780..16787 in the order of ThemePresets::ACCENTS
+#define IDM_ACCENT_LAST				16787
+#define IDM_ACCENT_SYSTEM			16788
+#define IDM_TONE_FIRST				16790	// background tones 16790..16792 (neutral, tinted, black)
+#define IDM_TONE_LAST				16792
 #define IDM_PRESET_VIVID			16765
 #define IDM_PRESET_BW				16766
 #define IDM_PRESET_WARM				16767

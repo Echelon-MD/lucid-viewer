@@ -12,6 +12,7 @@
 #include "UITest.h"
 
 #include <dbghelp.h>
+#include "StudioHost.h"
 
 // _CrtDumpMemoryLeaks
 
@@ -215,8 +216,23 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPTSTR lp
 	// the program and the system folders
 	::SetDllDirectory(_T(""));
 	::SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+	// Lucid Viewer: DLLs loaded later come only from the program folder and System32 (not from PATH or the current
+	// folder); no DLLs from network shares or with a low integrity label; DLL names of Windows prefer System32.
+	{
+		typedef BOOL(WINAPI* SetDefaultDllDirectoriesFn)(DWORD);
+		typedef BOOL(WINAPI* SetProcessMitigationPolicyFn)(int, PVOID, SIZE_T);
+		HMODULE hKernel = ::GetModuleHandle(_T("kernel32.dll"));
+		SetDefaultDllDirectoriesFn pSetDefault = (SetDefaultDllDirectoriesFn)::GetProcAddress(hKernel, "SetDefaultDllDirectories");
+		if (pSetDefault != NULL) pSetDefault(0x00000200 | 0x00000800 | 0x00000400); // APPLICATION_DIR | SYSTEM32 | USER_DIRS
+		SetProcessMitigationPolicyFn pSetPolicy = (SetProcessMitigationPolicyFn)::GetProcAddress(hKernel, "SetProcessMitigationPolicy");
+		if (pSetPolicy != NULL) {
+			DWORD nImageLoadPolicy = 0x1 | 0x2 | 0x4; // NoRemoteImages | NoLowMandatoryLabelImages | PreferSystem32Images
+			pSetPolicy(10 /* ProcessImageLoadPolicy */, &nImageLoadPolicy, sizeof(nImageLoadPolicy));
+		}
+	}
 
 	HRESULT hRes = ::CoInitialize(NULL);
+	StudioHost::Install();
 	StartupTrace::Mark("WinMain, COM");
 
 	::InitializeCriticalSection(&s_lock);

@@ -144,6 +144,12 @@ public:
 	EChromeThemeMode ChromeThemeMode() { return m_eChromeThemeMode; }
 	bool ChromeDarkTheme();
 	bool UseSystemAccentColor() { return m_bUseSystemAccentColor; }
+	// Lucid Viewer: accent color (blue, teal, green, purple, pink, red, orange, gold or system) and background tone
+	// (neutral, tinted or black) of the interface, see ThemePresets.h
+	LPCTSTR AccentColor() { return m_sAccentColor; }
+	LPCTSTR BackgroundTone() { return m_sBackgroundTone; }
+	void SaveAccentColor(LPCTSTR sKey);
+	void SaveBackgroundTone(LPCTSTR sKey);
 	bool CompactToolbar() { return m_bCompactToolbar && !m_bClassicUI; }
 	bool ClassicUI() { return m_bClassicUI; }
 	LPCTSTR ConvertCustomPresets() { return m_sConvertCustomPresets; }
@@ -156,6 +162,8 @@ public:
 	bool EscapeClosesWindow() { return m_bEscapeClosesWindow; }
 	bool ShowStartScreen() { return m_bShowStartScreen; }
 	bool ScreenshotHistory() { return m_bScreenshotHistory; }
+	bool ScreenshotSaveMonitors() { return m_bScreenshotSaveMonitors; }
+	LPCTSTR ScreenshotInstantHotkey() { return m_sScreenshotInstantHotkey; }
 	bool RememberRecentFiles() { return m_bRememberRecentFiles; }
 	bool OpenLastImage() { return m_bOpenLastImage; }
 	int MinDisplaySize() { return m_nMinDisplaySize; }
@@ -354,6 +362,8 @@ private:
 	int m_nSidePanelWidth;
 	EChromeThemeMode m_eChromeThemeMode;
 	bool m_bUseSystemAccentColor;
+	CString m_sAccentColor;
+	CString m_sBackgroundTone;
 	bool m_bCompactToolbar;
 	bool m_bClassicUI;
 	CString m_sConvertCustomPresets;
@@ -367,6 +377,8 @@ private:
 	bool m_bEscapeClosesWindow;
 	bool m_bShowStartScreen;
 	bool m_bScreenshotHistory;
+	bool m_bScreenshotSaveMonitors;
+	CString m_sScreenshotInstantHotkey;
 	bool m_bRememberRecentFiles;
 	bool m_bOpenLastImage;
 	int m_nMinDisplaySize;

@@ -7,6 +7,16 @@
 #include "MaxImageDef.h"
 #include <stdexcept>
 
+// libpng calls the longjmp function it is given through a function pointer. When libpng is a DLL built with Control
+// Flow Guard (vcpkg, hardened triplet), the address of the CRT's longjmp is not a valid call target of this exe and
+// the first corrupt PNG ends the program with FAST_FAIL_GUARD_ICALL_CHECK_FAILURE. A function of our own whose
+// address is taken here is a valid target.
+static __declspec(noreturn) void __cdecl PngLongjmp(jmp_buf env, int val) {
+	longjmp(env, val);
+}
+#undef png_jmpbuf
+#define png_jmpbuf(png_ptr) (*png_set_longjmp_fn((png_ptr), PngLongjmp, (sizeof (jmp_buf))))
+
 // Uncomment to build without APNG support
 //#undef PNG_APNG_SUPPORTED
 

@@ -80,6 +80,7 @@ LRESULT CAboutDlg::OnInitDialog(UINT /*uMsg*/, WPARAM /*wParam*/, LPARAM /*lPara
 	m_richEdit.SetAutoURLDetect(TRUE);
 	m_richEdit.SetWindowText(CString(CNLS::GetString(_T("Licensed under the GNU general public license (GPL), see readme file for details"))) + 
 		_T(":\nfile://") + GetReadmeFileName() + _T("\n") + 
+		CNLS::GetString(_T("Licenses of the libraries")) + _T(":\nfile://licenses\n") +
 		CNLS::GetString(_T("Project home page")) + 
 		_T(":\nhttps://github.com/cemmgrgn/lucid-viewer\n"));
 	m_richEdit.SetEventMask(ENM_LINK);
@@ -111,7 +112,10 @@ LRESULT CAboutDlg::OnLinkClicked(WPARAM wParam, LPNMHDR lpnmhdr, BOOL& bHandled)
 		TCHAR* pTextLink = new TCHAR[nLen + 1];
 		m_richEdit.GetTextRange(pLink->chrg.cpMin, pLink->chrg.cpMax, pTextLink);
 		CString sReadmeFileName = GetReadmeFileName();
-		if (_tcsstr(pTextLink, sReadmeFileName) != NULL) {
+		if (_tcscmp(pTextLink, _T("file://licenses")) == 0) {
+			// the folder with the license texts of the libraries, next to the program
+			::ShellExecute(m_hWnd, _T("open"), CString(CSettingsProvider::This().GetEXEPath()) + _T("\\licenses"), NULL, NULL, SW_SHOW);
+		} else if (_tcsstr(pTextLink, sReadmeFileName) != NULL) {
 			::ShellExecute(m_hWnd, _T("open"), CString(CSettingsProvider::This().GetEXEPath()) + _T("\\") + sReadmeFileName, 
 				NULL, CSettingsProvider::This().GetEXEPath(), SW_SHOW);
 		} else {
