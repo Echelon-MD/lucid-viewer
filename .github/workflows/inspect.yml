@@ -1,0 +1,41 @@
+name: Inspect the downloaded setup (one-off)
+
+on:
+  push:
+    branches: [inspect-setup]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Download the setup exactly as the user downloaded it (run 49870982213)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49870982213 -R Echelon-MD/lucid-viewer -n Kurulum-LucidViewer-x64 -D dl
+          find dl -type f -exec ls -l {} \;
+          cat dl/SHA256SUMS.txt
+          sha256sum dl/installer/Output/*.exe
+          echo "expected 47ef3737f8158e2bec54149eae67c4cb96ecd2037b941a86622e322f5d55f825"
+      - name: Unpack the setup and list what it installs
+        run: |
+          sudo apt-get install -y -q innoextract clamav > /dev/null
+          innoextract --version | head -1
+          innoextract -s -e -d x dl/installer/Output/*.exe
+          innoextract -l dl/installer/Output/*.exe | sed 's/^ *- //' | head -150
+      - name: Every program file - signature, network functions, protections, web addresses
+        run: |
+          pip install --quiet pefile
+          python3 inspect.py x
+      - name: Second antivirus (ClamAV, updated signatures)
+        run: |
+          sudo systemctl stop clamav-freshclam 2>/dev/null || true
+          sudo freshclam --quiet || sudo freshclam
+          clamscan -r --infected --scan-archive=yes dl x | tail -15
